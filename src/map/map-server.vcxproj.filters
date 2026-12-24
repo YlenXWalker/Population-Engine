@@ -224,13 +224,13 @@
     <ClInclude Include="pc.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="population_engine.hpp">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="pc_groups.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="pet.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="population_engine.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="quest.hpp">

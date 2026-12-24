@@ -28,8 +28,8 @@
 #include "mapreg.hpp"
 #include "mob.hpp"
 #include "pc.hpp"
-#include "population_engine.hpp"
 #include "pc_groups.hpp"
+#include "population_engine.hpp"
 #include "trade.hpp"
 
 static DBMap* party_db; // int32 party_id -> struct party_data* (releases data)

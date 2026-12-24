@@ -1,5 +1,8 @@
 // Copyright (c) rAthena Dev Teams - Licensed under GNU GPL
 // For more information, see LICENCE in the main folder
+//
+// Included by battleground.cpp. Implements Population queue filling,
+// objective tracking, respawn handling, and teardown for Battlegrounds.
 
 namespace {
 constexpr std::array<int16, 2> flag_home_x{ 328, 62 };

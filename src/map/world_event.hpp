@@ -1,5 +1,8 @@
 // Copyright (c) rAthena Dev Teams - Licensed under GNU GPL
 // For more information, see LICENCE in the main folder
+//
+// Single-server Event Manager admission, run-fenced scripts, rewards, and
+// event-owned Population entrant API (implemented in population_event.inc).
 
 #ifndef MAP_WORLD_EVENT_HPP
 #define MAP_WORLD_EVENT_HPP

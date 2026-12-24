@@ -231,9 +231,9 @@
     <ClInclude Include="party.hpp" />
     <ClInclude Include="path.hpp" />
     <ClInclude Include="pc.hpp" />
-    <ClInclude Include="population_engine.hpp" />
     <ClInclude Include="pc_groups.hpp" />
     <ClInclude Include="pet.hpp" />
+    <ClInclude Include="population_engine.hpp" />
     <ClInclude Include="quest.hpp" />
     <ClInclude Include="script.hpp" />
     <ClInclude Include="script_constants.hpp" />

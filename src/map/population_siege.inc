@@ -1,5 +1,8 @@
 // Copyright (c) rAthena Dev Teams - Licensed under GNU GPL
 // For more information, see LICENCE in the main folder
+//
+// Included by population_engine.cpp. Implements 5v5 Population GvG and
+// War of Emperium siege squads, local guilds/parties, and siege AI.
 
 namespace {
 
