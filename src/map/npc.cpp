@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <map>
+#include <string_view>
 #include <vector>
 
 #include <common/cbasetypes.hpp>
@@ -20,6 +21,7 @@
 #include <common/utils.hpp>
 
 #include "battle.hpp"
+#include "battleground.hpp"
 #include "chat.hpp"
 #include "clif.hpp"
 #include "date.hpp" // days of week enum
@@ -32,7 +34,9 @@
 #include "navi.hpp"
 #include "pc.hpp"
 #include "pet.hpp"
+#include "population_engine.hpp"
 #include "script.hpp" // script_config
+#include "world_event.hpp"
 
 using namespace rathena;
 
@@ -1192,7 +1196,7 @@ int32 npc_event_dequeue(map_session_data* sd,bool free_script_stack)
 	if (!sd->eventqueue[0][0])
 		return 0; //Nothing to dequeue
 
-	if (!pc_addeventtimer(sd,100,sd->eventqueue[0]))
+	if (!pc_addeventtimer(sd,100,sd->eventqueue[0],sd->eventqueue_run[0]))
 	{	//Failed to dequeue, couldn't set a timer.
 		ShowWarning("npc_event_dequeue: event timer is full !\n");
 		return 0;
@@ -1200,6 +1204,8 @@ int32 npc_event_dequeue(map_session_data* sd,bool free_script_stack)
 	//Event dequeued successfully, shift other elements.
 	memmove(sd->eventqueue[0], sd->eventqueue[1], (MAX_EVENTQUEUE-1)*sizeof(sd->eventqueue[0]));
 	sd->eventqueue[MAX_EVENTQUEUE-1][0]=0;
+	memmove(sd->eventqueue_run, sd->eventqueue_run + 1, (MAX_EVENTQUEUE - 1) * sizeof(uint64));
+	sd->eventqueue_run[MAX_EVENTQUEUE - 1] = 0;
 	return 1;
 }
 
@@ -1244,7 +1250,7 @@ static int32 npc_event_export(npc_data *nd, int32 i)
 	return 0;
 }
 
-int32 npc_event_sub(map_session_data* sd, struct event_data* ev, const char* eventname); //[Lance]
+int32 npc_event_sub(map_session_data* sd, struct event_data* ev, const char* eventname, uint64 event_run = 0); //[Lance]
 
 /**
  * Exec name (NPC events) on player or global
@@ -1741,11 +1747,61 @@ int32 npc_settimerevent_tick(npc_data* nd, int32 newtimer)
 	return 0;
 }
 
-int32 npc_event_sub(map_session_data* sd, struct event_data* ev, const char* eventname)
+static bool npc_population_bg_event( const map_session_data& sd, const event_data& event, const char* name ){
+	if( !sd.pop.bg_fighter || !sd.bg_id )
+		return false;
+	const auto team = util::umap_find( bg_team_db, sd.bg_id );
+	if( !team || team->cemetery.map != sd.mapindex )
+		return false;
+	const std::string_view event_name( name );
+	if( team->die_event == event_name )
+		return true;
+	if( ( team->die_event == "Tierra_Boss::OnTeam1Die" || team->die_event == "Tierra_Boss::OnTeam2Die" ) &&
+		event_name == "Tierra_Boss::OnNeutralBreak" )
+		return true;
+	if( ( team->die_event == "Rush::OnTeam1Die" || team->die_event == "Rush::OnTeam2Die" ) &&
+		event_name == "Rush::OnEmperium" )
+		return true;
+	if( !event.nd || sd.m != event.nd->m )
+		return false;
+
+	// Let the native flag and totem scripts handle their own interactions.
+	if( team->die_event == "Flavius_CTF::OnTeam1Die" || team->die_event == "Flavius_CTF::OnTeam2Die" )
+		return event_name == "Team1_Flag::OnTouch" || event_name == "Team2_Flag::OnTouch";
+	if( team->die_event == "Tierra_TI::OnTeamDie" )
+		return event_name == "BlueTotem::OnTouch" || event_name == "Sacrifice Totem#1::OnTouch" ||
+			event_name == "RedTotem::OnTouch" || event_name == "Sacrifice Totem#2::OnTouch";
+	if( team->die_event != "Flavius_SC::OnTeam1Die" && team->die_event != "Flavius_SC::OnTeam2Die" )
+		return false;
+
+	// Run only the six neutral stone and twelve pedestal touch events.
+	const std::string_view npc_name( event.nd->exname );
+	if( npc_name.empty() || npc_name.back() < '1' || npc_name.back() > '6' ||
+		event_name.substr( 0, npc_name.size() ) != npc_name || event_name.substr( npc_name.size() ) != "::OnTouch" )
+		return false;
+	const auto prefix = npc_name.substr( 0, npc_name.size() - 1 );
+	return prefix == "Neutral Stone#" || prefix == "gsp" || prefix == "csp";
+}
+
+// Only the two scripted castle exits may accept a Population siege RID.
+static bool npc_population_siege_portal( const map_session_data& sd, const event_data& event, std::string_view name ){
+	if( !sd.pop.siege_fighter || !event.nd || sd.m != event.nd->m || event.nd->x != 132 || event.nd->y != 231 )
+		return false;
+	const std::string_view map( map_mapid2mapname( sd.m ) );
+	return ( map == "aldeg_cas04" && name == "aldeg-4-15_aldeg-4-::OnTouch_" ) ||
+		( map == "te_aldecas4" && name == "aldeg-4-15_aldeg-4-#te::OnTouch" );
+}
+
+int32 npc_event_sub(map_session_data* sd, struct event_data* ev, const char* eventname, uint64 event_run)
 {
-	// Population engine shells never run NPC scripts — skip silently to avoid
-	// filling the event queue with OnTouch/OnTouch_ events as shells roam past NPCs.
-	if (IS_POPULATION_ENGINE_ACCOUNT_ID(sd->status.account_id))
+	event_run = chrif_event_capture( eventname, sd ? sd->id : 0, event_run );
+	if( event_run == UINT64_MAX )
+		return 0;
+	// Population cannot run general NPC events.
+	if( IS_POPULATION_ENGINE_ACCOUNT_ID( sd->status.account_id ) &&
+		!chrif_event_population_kill_allowed( *sd, event_run, eventname ) &&
+		!npc_population_bg_event( *sd, *ev, eventname ) &&
+		!npc_population_siege_portal( *sd, *ev, eventname ) )
 		return 0;
 
 	if ( sd->npc_id != 0 )
@@ -1756,6 +1812,7 @@ int32 npc_event_sub(map_session_data* sd, struct event_data* ev, const char* eve
 		if( i < MAX_EVENTQUEUE )
 		{
 			safestrncpy(sd->eventqueue[i],eventname,EVENT_NAME_LENGTH); //Event enqueued.
+			sd->eventqueue_run[i] = event_run;
 			return 0;
 		}
 
@@ -1788,14 +1845,14 @@ int32 npc_event_sub(map_session_data* sd, struct event_data* ev, const char* eve
 			return 2;
 		}
 	}
-	run_script(ev->nd->u.scr.script,ev->pos,sd->id,ev->nd->id);
+	run_script(ev->nd->u.scr.script,ev->pos,sd->id,ev->nd->id,event_run);
 	return 0;
 }
 
 /*==========================================
  * NPC processing event type
  *------------------------------------------*/
-int32 npc_event(map_session_data* sd, const char* eventname, int32 ontouch)
+int32 npc_event(map_session_data* sd, const char* eventname, int32 ontouch, uint64 event_run)
 {
 	struct event_data* ev = (struct event_data*)strdb_get(ev_db, eventname);
 	npc_data *nd;
@@ -1822,7 +1879,7 @@ int32 npc_event(map_session_data* sd, const char* eventname, int32 ontouch)
 			sd->areanpc.push_back(nd->id);
 	}
 
-	npc_event_sub(sd,ev,eventname); // Don't return this value so npc_enable_sub doesn't attempt to "click" the NPC if OnTouch fails.
+	npc_event_sub(sd,ev,eventname,event_run); // Don't return this value so npc_enable_sub doesn't attempt to "click" the NPC if OnTouch fails.
 	return 0;
 }
 
@@ -6062,6 +6119,7 @@ void npc_clear_pathlist(void) {
 
 //Clear then reload npcs files
 int32 npc_reload(void) {
+	chrif_event_npc_reload();
 	int32 npc_new_min = npc_id;
 	struct s_mapiterator* iter;
 	block_list* bl;
@@ -6090,7 +6148,8 @@ int32 npc_reload(void) {
 				npc_unload((npc_data *)bl, false);
 			break;
 		case BL_MOB:
-			unit_free(bl,CLR_OUTSIGHT);
+			if( !guild_woe_preserve_mob( *static_cast<mob_data*>( bl ) ) )
+				unit_free(bl,CLR_OUTSIGHT);
 			break;
 		}
 	}
@@ -6135,6 +6194,7 @@ int32 npc_reload(void) {
 
 	//Re-read the NPC Script Events cache.
 	npc_read_event_script();
+	guild_woe_restore_after_reload();
 
 	/* refresh guild castle flags on both woe setups */
 	npc_event_doall( script_config.agit_init_event_name );

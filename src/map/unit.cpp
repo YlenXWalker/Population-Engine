@@ -540,6 +540,26 @@ int32 unit_walktoxy_ontouch(block_list *bl, va_list ap)
  * @param data: Data used in timer calls
  * @return 0 or unit_walktoxy_sub() or unit_walktoxy()
  */
+// Population PCs can complete a warp synchronously, so being attached does
+// not prove that the original walk or forced movement still owns this cell.
+static bool unit_pc_touch_cell( map_session_data& sd, int16 m, int16 x, int16 y ) {
+	const auto still_here = [&] {
+		return sd.prev && sd.m == m && sd.x == x && sd.y == y && sd.ud.walktimer == INVALID_TIMER;
+	};
+	if( !still_here() )
+		return false;
+	if( !sd.npc_ontouch_.empty() ) {
+		npc_touchnext_areanpc( &sd, false );
+		if( !still_here() )
+			return false;
+	}
+	if( map_getcell( m, x, y, CELL_CHKNPC ) )
+		npc_touch_area_allnpc( &sd, m, x, y );
+	else
+		sd.areanpc.clear();
+	return still_here();
+}
+
 static TIMER_FUNC(unit_walktoxy_timer)
 {
 	block_list *bl = map_id2bl(id);
@@ -599,6 +619,7 @@ static TIMER_FUNC(unit_walktoxy_timer)
 		case BL_NPC: nd = BL_CAST(BL_NPC, bl); break;
 	}
 
+	const int16 m = bl->m;
 	int32 x = bl->x;
 	int32 y = bl->y;
 
@@ -625,7 +646,7 @@ static TIMER_FUNC(unit_walktoxy_timer)
 	y += dy;
 	map_moveblock(bl, x, y, tick);
 
-	if (bl->x != x || bl->y != y || ud->walktimer != INVALID_TIMER)
+	if (bl->m != m || bl->x != x || bl->y != y || ud->walktimer != INVALID_TIMER)
 		return 0; // map_moveblock has altered the object beyond what we expected (moved/warped it)
 
 	ud->walktimer = CLIF_WALK_TIMER; // Arbitrary non-INVALID_TIMER value to make the clif code send walking packets
@@ -680,14 +701,8 @@ static TIMER_FUNC(unit_walktoxy_timer)
 
 	switch(bl->type) {
 		case BL_PC:
-			if( !sd->npc_ontouch_.empty() )
-				npc_touchnext_areanpc(sd,false);
-			if(map_getcell(bl->m,x,y,CELL_CHKNPC)) {
-				npc_touch_area_allnpc(sd,bl->m,x,y);
-				if (bl->prev == nullptr) // Script could have warped char, abort remaining of the function.
-					return 0;
-			} else
-				sd->areanpc.clear();
+			if( !unit_pc_touch_cell( *sd, m, x, y ) )
+				return 0;
 			pc_cell_basilica(sd);
 			break;
 		case BL_MOB:
@@ -1197,6 +1212,7 @@ bool unit_movepos(block_list *bl, int16 dst_x, int16 dst_y, int32 easy, bool che
 
 	dx = dst_x - bl->x;
 	dy = dst_y - bl->y;
+	const int16 m = bl->m;
 
 	map_foreachinmovearea(clif_outsight, bl, AREA_SIZE, dx, dy, (sd ? BL_ALL : BL_PC), bl);
 
@@ -1207,16 +1223,8 @@ bool unit_movepos(block_list *bl, int16 dst_x, int16 dst_y, int32 easy, bool che
 	ud->walktimer = INVALID_TIMER;
 
 	if(sd) {
-		if( !sd->npc_ontouch_.empty() )
-			npc_touchnext_areanpc(sd,false);
-
-		if(map_getcell(bl->m,bl->x,bl->y,CELL_CHKNPC)) {
-			npc_touch_area_allnpc(sd, bl->m, bl->x, bl->y);
-
-			if (bl->prev == nullptr) // Script could have warped char, abort remaining of the function.
-				return false;
-		} else
-			sd->areanpc.clear();
+		if( !unit_pc_touch_cell( *sd, m, dst_x, dst_y ) )
+			return false;
 
 		if( sd->status.pet_id > 0 && sd->pd && sd->pd->pet.intimate > PET_INTIMATE_NONE ) {
 			// Check if pet needs to be teleported. [Skotlex]

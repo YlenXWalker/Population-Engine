@@ -1,0 +1,7 @@
+//===== rAthena Script =======================================
+//= Population Gefn WoE SE
+//===== Description: =========================================
+//= Registers Gefn with the shared Population siege controller.
+//============================================================
+
+-	duplicate(PopulationSE#arug_cas03)	PopulationSE#arug_cas04	-1

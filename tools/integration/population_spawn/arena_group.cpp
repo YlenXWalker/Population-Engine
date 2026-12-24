@@ -19,6 +19,7 @@ map_session_data* destination = nullptr;
 t_tick now = 1000;
 bool online = true, movable = true;
 map_session_data* map_charid2sd(uint32 cid) { return online && cid == owner.status.char_id ? &owner : nullptr; }
+map_session_data* population_arena_formation_player(const map_session_data& sd) { return map_charid2sd(sd.pop.arena_owner); }
 int population_arena_find_player_cb(block_list*, va_list) { return 0; }
 void map_foreachinmap(int (*)(block_list*, va_list), int, int, map_session_data** result) { *result = &owner; }
 bool pc_isdead(map_session_data* sd) { return sd->dead; }

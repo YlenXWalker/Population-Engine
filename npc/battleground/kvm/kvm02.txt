@@ -239,6 +239,7 @@ OnTimer61000:
 	set $@KvM02BG, 2; // Playing
 	bg_warp $@KvM02BG_id1,"bat_c02",62,119;
 	bg_warp $@KvM02BG_id2,"bat_c02",137,64;
+	bg_population_phase $@KvM02BG_id1,1;
 	end;
 
 OnTimer300000:
@@ -296,7 +297,11 @@ OnCroixWin:
 	donpcevent "KvM02_BG::OnStop";
 	end;
 
+OnPopulationEmpty:
+	set $@KvM02BG, 3;
+	set $@KvM02BG_Victory, 3;
 OnStop:
+	bg_population_phase $@KvM02BG_id1,2;
 	stopnpctimer;
 	enablenpc "KVM Officer#KVM02A";
 	enablenpc "KVM Officer#KVM02B";

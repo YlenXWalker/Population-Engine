@@ -10815,6 +10815,7 @@ void clif_parse_LoadEndAck(int32 fd,map_session_data *sd)
 
 	if(map_addblock(sd))
 		return;
+	population_engine_companion_on_load(*sd);
 	clif_spawn(sd);
 
 	// Party

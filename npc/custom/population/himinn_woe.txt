@@ -1,0 +1,7 @@
+//===== rAthena Script =======================================
+//= Population Himinn WoE SE
+//===== Description: =========================================
+//= Registers Himinn with the shared Population siege controller.
+//============================================================
+
+-	duplicate(PopulationSE#arug_cas03)	PopulationSE#schg_cas01	-1

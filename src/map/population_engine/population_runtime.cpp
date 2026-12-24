@@ -21,6 +21,7 @@
 #include <common/timer.hpp>
 
 #include "map/battle.hpp"
+#include "map/battleground.hpp"
 #include "map/clif.hpp"
 #include "map/itemdb.hpp"
 #include "map/map.hpp"
@@ -31,6 +32,7 @@
 #include "map/skill.hpp"
 #include "map/status.hpp"
 #include "map/unit.hpp"
+#include "map/world_event.hpp"
 #include "population_combat.hpp"
 #include "population_shell.hpp"
 
@@ -1164,7 +1166,7 @@ bool population_shell_check_arena_target(map_session_data *sd, unsigned int id)
 		if (!opp->pop.arena_team || opp->pop.arena_team == sd->pop.arena_team ||
 			opp->pop.arena_owner != sd->pop.arena_owner) return false;
 	} else if (sd->pop.arena_team != 1 ||
-		(sd->pop.arena_owner && opp->status.char_id != sd->pop.arena_owner)) return false;
+		!population_engine_arena_player_on_team(*opp, sd->pop.arena_owner)) return false;
 	if (!path_search_long(nullptr, sd->m, sd->x, sd->y, bl->x, bl->y, CELL_CHKWALL))
 		return false;
 	if (distance_bl((block_list *)sd, bl) > AREA_SIZE)
@@ -1231,12 +1233,23 @@ unsigned int population_shell_find_arena_opponent(map_session_data *sd)
 
 bool population_shell_try_arena_attack(map_session_data *sd, uint32 target_id, uint16 skill_id, uint16 skill_lv)
 {
-	if (!sd || !target_id || sd->pop.arena_team == 0)
+	if (!sd || !target_id)
 		return false;
 	block_list *target_bl = map_id2bl(target_id);
 	if (!target_bl)
 		return false;
-	if (!population_shell_check_arena_target(sd, target_id))
+	const bool lms = sd->pop.event_run != 0;
+	const bool team_match = sd->pop.bg_fighter || sd->pop.siege_fighter;
+	if (lms || team_match) {
+		const auto* opponent = BL_CAST(BL_PC, target_bl);
+		const auto* guardian = BL_CAST(BL_MOB, target_bl);
+		const bool valid_opponent = opponent &&
+			(!lms || (chrif_event_lms_fighter(*sd) && chrif_event_lms_fighter(*opponent))) &&
+			(!sd->pop.bg_fighter || (sd->bg_id && opponent->bg_id && opponent->m == sd->m));
+		if (!skill_id || (!valid_opponent && !(guardian && !lms && bg_population_guardian_target(*sd, *guardian))) ||
+			battle_check_target(sd, target_bl, BCT_ENEMY) <= 0)
+			return false;
+	} else if (!population_shell_check_arena_target(sd, target_id))
 		return false;
 
 	s_population &pe = sd->pop;
@@ -1266,7 +1279,7 @@ bool population_shell_try_arena_attack(map_session_data *sd, uint32 target_id, u
 		bool in_range = snap_mode || check_distance_bl(sd, target_bl, skill_range);
 		bool path_ok  = snap_mode || path_search_long(nullptr, sd->m, sd->x, sd->y, target_bl->x, target_bl->y, CELL_CHKWALL);
 		if (!in_range || !path_ok) {
-			if (shell_try_walktobl_command(sd, target_bl, skill_range, 1, MovementOwner::Combat, "population_shell:arena_skill_approach"))
+			if (!lms && !team_match && shell_try_walktobl_command(sd, target_bl, skill_range, 1, MovementOwner::Combat, "population_shell:arena_skill_approach"))
 				return true;
 			return false;
 		}
@@ -1287,7 +1300,7 @@ bool population_shell_try_arena_attack(map_session_data *sd, uint32 target_id, u
 				snap_x = static_cast<int16_t>(sd->x + dx * skill_range / max_comp);
 				snap_y = static_cast<int16_t>(sd->y + dy * skill_range / max_comp);
 			}
-			if (sd->spiritball < 1) {
+			if (sd->spiritball < 1 && !lms && !team_match) {
 				pc_addspiritball(sd, 300000, 5);
 			}
 			skill_used = unit_skilluse_pos(sd, snap_x, snap_y, skill_id, skill_lv);
@@ -1515,11 +1528,7 @@ TIMER_FUNC(population_engine_wander_timer)
 	const int16 radius = static_cast<int16>(battle_config.population_engine_wander_radius);
 	int processed = 0;
 
-	{
-		auto stale = population_engine_collect_stale_shells();
-		for (auto *s : stale)
-			population_engine_shell_release(s);
-	}
+	population_engine_cleanup_stale_shells( tick );
 
 	// Cursor-based iteration: instead of scanning all N shells every 500ms tick,
 	// examine at most max_bots*20 shells and advance a cursor so subsequent ticks
@@ -1548,8 +1557,8 @@ TIMER_FUNC(population_engine_wander_timer)
 		if (map_id2bl(sd->id) != sd) {
 			continue;
 		}
-		if (sd->pop.arena_team || sd->pop.companion_owner)
-			continue; // Formation/follow logic owns their movement.
+		if (sd->pop.arena_team || sd->pop.companion_owner || sd->pop.event_run || sd->pop.bg_fighter || sd->pop.siege_fighter)
+			continue; // Arena formation, companion follow, or event logic owns their movement.
 
 		// Cleanup stale target exclusions. The combat tick only fires near real players,
 		// so shells on empty maps would never have their exclusion map cleaned otherwise.

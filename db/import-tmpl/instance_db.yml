@@ -40,3 +40,40 @@
 Header:
   Type: INSTANCE_DB
   Version: 2
+
+Body:
+  - Id: 9500
+    Name: Population Arena
+    TimeLimit: 630
+    IdleTimeOut: 30
+    NoNpc: true
+    NoMapFlag: true
+    Destroyable: false
+    Enter:
+      Map: pvp_y_1-1
+      X: 1
+      Y: 1
+
+  - Id: 9501
+    Name: Population Arena Town
+    TimeLimit: 630
+    IdleTimeOut: 30
+    NoNpc: true
+    NoMapFlag: true
+    Destroyable: false
+    Enter:
+      Map: p_track01
+      X: 62
+      Y: 41
+
+  - Id: 9502
+    Name: Population Arena PvE
+    TimeLimit: 630
+    IdleTimeOut: 30
+    NoNpc: true
+    NoMapFlag: true
+    Destroyable: false
+    Enter:
+      Map: 1@ge_st
+      X: 104
+      Y: 50

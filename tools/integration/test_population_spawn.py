@@ -60,16 +60,26 @@ def production(suite):
         text = text.replace("\nvoid population_engine_arena_stop(",
                             "\nstatic void population_engine_arena_stop(")
         return extract_function(text, "population_engine_arena_stop")
+    if suite == "arena_instance":
+        start = text.index("namespace {\nconstexpr int population_arena_max_size")
+        return text[start:text.index("bool population_engine_arena_is_participant", start)]
     if suite == "party":
         return extract_function(text.replace("\nvoid population_engine_restore_party(", "\nstatic void population_engine_restore_party("), "population_engine_restore_party")
     if suite == "companion":
         text = text.replace("TIMER_FUNC(population_engine_companion_timer)",
                             "static int population_engine_companion_timer()")
-        return extract_function(text, "population_engine_companion_timer")
+        start = text.index("static constexpr int population_companion_slots")
+        end = text.index("void population_engine_restore_party", start)
+        return text[start:end]
+    if suite == "respawn":
+        text = text.replace("TIMER_FUNC(population_engine_respawn_shell_timer)",
+                            "static int population_engine_respawn_shell_timer(int32 tid, t_tick tick, int32 id, intptr_t data)")
+        return extract_function(text, "population_engine_respawn_shell_timer")
     if suite == "warp":
         text = text.replace("\nbool population_engine_complete_shell_warp(",
                             "\nstatic bool population_engine_complete_shell_warp(")
-        return extract_function(text, "population_engine_complete_shell_warp")
+        unit = (ROOT / "src/map/unit.cpp").read_text(encoding="utf-8-sig")
+        return extract_function(text, "population_engine_complete_shell_warp") + "\n" + extract_function(unit, "unit_pc_touch_cell")
     if suite == "catalog":
         config = (ROOT / "src/map/population_engine/population_config.cpp").read_text(encoding="utf-8-sig")
         return extract_function(config, "population_store_shell_profile") + "\n" + extract_function(text, "population_engine_select_vendor_spawn")
@@ -88,6 +98,8 @@ def production(suite):
     result = "\n\n".join(extract_function(text, name) for name in names)
     if suite == "stats":
         result = extract_function(text, "population_roll_closed_range") + "\n" + result
+    if suite == "orchestration":
+        result = extract_function(text, "population_engine_adjust_portal_spawn") + "\n" + result
     return result
 
 
@@ -138,6 +150,9 @@ class PopulationSpawnTest(unittest.TestCase):
     def test_companion_follow_waits_for_map_load_and_survives_repeated_warps(self):
         self.run_suite("companion")
 
+    def test_pve_population_respawns_at_full_health_on_another_cell(self):
+        self.run_suite("respawn")
+
     def test_clientless_warp_attachment_counters_party_and_failure(self):
         self.run_suite("warp")
 
@@ -167,6 +182,9 @@ class PopulationSpawnTest(unittest.TestCase):
 
     def test_arena_cleanup_releases_only_match_shells_and_resets_owner(self):
         self.run_suite("arena_cleanup")
+
+    def test_private_arena_roster_admission_elimination_and_rollback(self):
+        self.run_suite("arena_instance")
 
     def test_120_vendor_profiles_and_key_scoped_placement(self):
         self.run_suite("catalog")

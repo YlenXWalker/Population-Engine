@@ -65,6 +65,7 @@
 #include "storage.hpp"
 #include "unit.hpp" // unit_stop_attack(), unit_stop_walking()
 #include "vending.hpp" // struct s_vending
+#include "world_event.hpp"
 
 using namespace rathena;
 
@@ -6939,6 +6940,12 @@ bool pc_steal_item(map_session_data *sd,block_list *bl, uint16 skill_lv)
 enum e_setpos pc_setpos(map_session_data* sd, uint16 mapindex, int32 x, int32 y, clr_type clrtype)
 {
 	nullpo_retr(SETPOS_OK,sd);
+	if( sd->pop.siege_retiring )
+		return SETPOS_NO_MAPSERVER;
+	if( !chrif_event_warp_allowed( *sd, mapindex ) )
+		return SETPOS_NO_MAPSERVER;
+	if( sd->pop.event_member && sd->mapindex != mapindex )
+		chrif_event_depart( sd );
 
 	if( !mapindex || !mapindex_id2name(mapindex) ) {
 		ShowDebug("pc_setpos: Passed mapindex(%d) is invalid!\n", mapindex);
@@ -6948,17 +6955,27 @@ enum e_setpos pc_setpos(map_session_data* sd, uint16 mapindex, int32 x, int32 y,
 	if ( sd->state.autotrade && (sd->vender_id || sd->buyer_id) ) // Player with autotrade just causes clif glitch! @ FIXME
 		return SETPOS_AUTOTRADE;
 
+	const bool transient = population_engine_is_transient( *sd );
+	const int16 m = map_mapindex2mapid(mapindex);
+	struct map_data *mapdata = map_getmapdata(m);
+	// Transient shells must never enter char-server transfer/authentication.
+	if( m < 0 && transient )
+		return SETPOS_NO_MAPSERVER;
+	status_change *sc = status_get_sc(sd);
+	const auto* previous = sd->m >= 0 ? map_getmapdata(sd->m) : nullptr;
+	const bool arena_exit = sd->mapindex != mapindex && previous && previous->instance_id &&
+		population_engine_arena_is_closing(previous->instance_id);
+	if( ( sd->pop.bg_fighter || sd->pop.siege_fighter ) && sd->mapindex && m != sd->m )
+		return SETPOS_NO_MAPSERVER;
+	const bool private_arena = mapdata && mapdata->instance_id && population_engine_arena_is_private(mapdata->instance_id);
+	if (private_arena && (!population_engine_arena_can_enter(*sd, mapdata->instance_id) ||
+		(sd->mapindex != mapindex && sc && sc->cant.warp)))
+		return SETPOS_NO_MAPSERVER;
+
 	if( battle_config.revive_onwarp && pc_isdead(sd) ) { //Revive dead people before warping them
 		pc_setstand(sd, true);
 		pc_setrestartvalue(sd,1);
 	}
-
-	int16 m = map_mapindex2mapid(mapindex);
-	struct map_data *mapdata = map_getmapdata(m);
-	// Transient shells must never enter char-server transfer/authentication.
-	if (m < 0 && IS_POPULATION_ENGINE_ACCOUNT_ID(sd->status.account_id))
-		return SETPOS_NO_MAPSERVER;
-	status_change *sc = status_get_sc(sd);
 
 	sd->state.changemap = (sd->mapindex != mapindex);
 	sd->state.warping = 1;
@@ -6994,7 +7011,7 @@ enum e_setpos pc_setpos(map_session_data* sd, uint16 mapindex, int32 x, int32 y,
 
 		sd->state.pmap = sd->m;
 		if (sc != nullptr && !sc->empty()) { // Cancel some map related stuff.
-			if (sc->cant.warp)
+			if (sc->cant.warp && !arena_exit)
 				return SETPOS_MAPINDEX; // You may not get out!
 
 			for (const auto &it : status_db) {
@@ -7199,7 +7216,7 @@ enum e_setpos pc_setpos(map_session_data* sd, uint16 mapindex, int32 x, int32 y,
 
 	// Clientless population PCs cannot send CZ_NOTIFY_ACTORINIT. Reattach them
 	// before returning so combat/stale-shell timers never observe a stranded PC.
-	if (IS_POPULATION_ENGINE_ACCOUNT_ID(sd->status.account_id) &&
+	if (transient &&
 		!population_engine_complete_shell_warp(sd))
 		return SETPOS_MAPINDEX;
 
@@ -9797,7 +9814,7 @@ int32 pc_dead(map_session_data *sd,block_list *src)
 	t_tick tick = gettick();
 	struct map_data *mapdata = map_getmapdata(sd->m);
 
-	const bool population_arena = sd->pop.arena_team != 0 || population_engine_arena_is_participant(sd);
+	const bool population_arena = population_engine_is_single_life_fighter(sd);
 
 	// Activate Steel body if a super novice dies at 99+% exp [celest]
 	// Super Novices have no kill or die functions attached when saved by their angel
@@ -9902,7 +9919,7 @@ int32 pc_dead(map_session_data *sd,block_list *src)
 
 	pc_setdead(sd);
 	if (population_arena) sd->pop.arena_eliminated = true;
-	if (sd->pop.arena_team)
+	if (sd->pop.arena_team || sd->pop.event_run)
 		population_engine_on_shell_death(sd);
 
 	clif_party_dead( *sd );
@@ -9971,10 +9988,12 @@ int32 pc_dead(map_session_data *sd,block_list *src)
 			break;
 	}
 
+	bg_population_on_death( *sd, src );
+	population_siege_on_death( *sd, src );
 	if (src && src->type == BL_PC) {
 		map_session_data *ssd = (map_session_data *)src;
 		pc_setparam(ssd, SP_KILLEDRID, sd->id);
-		if (!IS_POPULATION_ENGINE_ACCOUNT_ID(ssd->status.account_id))
+		if (!sd->pop.bg_fighter && !sd->pop.siege_fighter && !IS_POPULATION_ENGINE_ACCOUNT_ID(ssd->status.account_id))
 			npc_script_event( *ssd, NPCE_KILLPC );
 
 		if (battle_config.pk_mode&2) {
@@ -10155,6 +10174,10 @@ int32 pc_dead(map_session_data *sd,block_list *src)
 			return 1|8;
 		}
 	}
+	// Siege reinforcements are handled by the siege wave timer.
+	if( sd->pop.siege_fighter )
+		return 1;
+
 	//GvG
 	if( !population_arena && mapdata_flag_gvg2(mapdata) ) {
 		sd->respawn_tid = add_timer(tick+1000, pc_respawn_timer, sd->id, 0);
@@ -10164,6 +10187,8 @@ int32 pc_dead(map_session_data *sd,block_list *src)
 		std::shared_ptr<s_battleground_data> bg = util::umap_find(bg_team_db, sd->bg_id);
 
 		if (bg) {
+			if( bg_population_single_life( *sd ) )
+				return 1;
 			if (bg->cemetery.map > 0) { // Respawn by BG
 				sd->respawn_tid = add_timer(tick + 1000, pc_respawn_timer, sd->id, 0);
 				return 1|8;
@@ -10176,7 +10201,7 @@ int32 pc_dead(map_session_data *sd,block_list *src)
 		sd->canlog_tick = gettick() - battle_config.prevent_logout;
 
 	// Keep ordinary population and companion respawn behavior unchanged.
-	if (!sd->pop.arena_team && population_engine_is_population_pc(sd->id))
+	if (!sd->pop.arena_team && !sd->pop.event_run && population_engine_is_population_pc(sd->id))
 		population_engine_on_shell_death(sd);
 
 	// Population shell kill chat: fires on any map type (arenas, PvP, etc.)
@@ -11751,7 +11776,9 @@ static TIMER_FUNC(pc_eventtimer){
 	{
 		sd->eventtimer[i] = INVALID_TIMER;
 		sd->eventcount--;
-		npc_event(sd,p,0);
+		const auto run = sd->eventtimer_run[i];
+		sd->eventtimer_run[i] = 0;
+		npc_event(sd,p,0,run);
 	}
 	else
 		ShowError("pc_eventtimer: no such event timer\n");
@@ -11763,7 +11790,7 @@ static TIMER_FUNC(pc_eventtimer){
 /*==========================================
  * Add eventtimer for player sd ?
  *------------------------------------------*/
-bool pc_addeventtimer(map_session_data *sd,int32 tick,const char *name)
+bool pc_addeventtimer(map_session_data *sd,int32 tick,const char *name,uint64 event_run)
 {
 	int32 i;
 	nullpo_retr(false,sd);
@@ -11773,6 +11800,7 @@ bool pc_addeventtimer(map_session_data *sd,int32 tick,const char *name)
 		return false;
 
 	sd->eventtimer[i] = add_timer(gettick()+tick, pc_eventtimer, sd->id, (intptr_t)aStrdup(name));
+	sd->eventtimer_run[i] = event_run;
 	sd->eventcount++;
 
 	return true;

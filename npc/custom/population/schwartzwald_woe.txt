@@ -1,0 +1,10 @@
+//===== rAthena Script =======================================
+//= Population Schwartzwald WoE SE
+//===== Description: =========================================
+//= Registers the remaining Schwartzwald castles with the shared siege controller.
+//============================================================
+
+-	duplicate(PopulationSE#arug_cas03)	PopulationSE#schg_cas02	-1
+-	duplicate(PopulationSE#arug_cas03)	PopulationSE#schg_cas03	-1
+-	duplicate(PopulationSE#arug_cas03)	PopulationSE#schg_cas04	-1
+-	duplicate(PopulationSE#arug_cas03)	PopulationSE#schg_cas05	-1

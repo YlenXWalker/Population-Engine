@@ -1,0 +1,54 @@
+//===== rAthena Script =======================================
+//= Population WoE SE
+//===== Description: =========================================
+//= Runs each supported castle's Population squads during native SE.
+//============================================================
+
+-	script	PopulationSE#arug_cas03	-1,{
+	end;
+
+OnCastleStart:
+	.@map$ = strnpcinfo(2);
+	if (!getmapflag(.@map$,MF_GVG_CASTLE))
+		end;
+	announce "War of Emperium SE has begun at " + getcastlename(.@map$) + ".",bc_all|bc_woe;
+	.@attacker = woe_se_population_attacker(.@map$);
+	.@defender = getcastledata(.@map$,CD_GUILD_ID);
+	if (.@attacker <= 0 || .@defender <= 0 || .@attacker == .@defender)
+		end;
+	// Duplicates share script variables. Key pending starts by castle.
+	setd ".Defender_"+.@map$,.@defender;
+	setd ".Attempts_"+.@map$,0;
+	requestguildinfo .@attacker;
+	requestguildinfo .@defender;
+	initnpctimer;
+	end;
+
+OnTimer1000:
+	stopnpctimer;
+	.@map$ = strnpcinfo(2);
+	.@attacker = woe_se_population_attacker(.@map$);
+	.@defender = getd(".Defender_"+.@map$);
+	if (.@attacker <= 0 || .@defender <= 0 || !woe_se_castle_active(.@map$) ||
+		getcastledata(.@map$,CD_GUILD_ID) != .@defender)
+		end;
+	if (!getmapflag(.@map$,MF_GVG) || !getguildinfo(.@attacker,GUILDINFO_MASTERID) ||
+		!getguildinfo(.@defender,GUILDINFO_MASTERID)) {
+		.@attempt = getd(".Attempts_"+.@map$)+1;
+		setd ".Attempts_"+.@map$,.@attempt;
+		if (.@attempt < 5)
+			initnpctimer;
+		end;
+	}
+	if (!woe_se_population_start(.@map$,.@defender))
+		debugmes "Population WoE SE could not start at "+.@map$+".";
+	end;
+
+OnCastleEnd:
+	stopnpctimer;
+	.@map$ = strnpcinfo(2);
+	population_siege_stop .@map$;
+	if (getmapflag(.@map$,MF_GVG_CASTLE))
+		announce "War of Emperium SE has ended at " + getcastlename(.@map$) + ".",bc_all|bc_woe;
+	end;
+}

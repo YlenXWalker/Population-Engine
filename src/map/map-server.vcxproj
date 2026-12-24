@@ -244,6 +244,7 @@
     <ClInclude Include="trade.hpp" />
     <ClInclude Include="unit.hpp" />
     <ClInclude Include="vending.hpp" />
+    <ClInclude Include="world_event.hpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="skills/acolyte/absorbspiritsphere.hpp" />

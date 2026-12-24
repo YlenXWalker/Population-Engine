@@ -1,0 +1,7 @@
+//===== rAthena Script =======================================
+//= Population Mardol WoE SE
+//===== Description: =========================================
+//= Registers Mardol with the shared Population siege controller.
+//============================================================
+
+-	duplicate(PopulationSE#arug_cas03)	PopulationSE#arug_cas01	-1

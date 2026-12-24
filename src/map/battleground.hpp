@@ -4,6 +4,8 @@
 #ifndef BATTLEGROUND_HPP
 #define BATTLEGROUND_HPP
 
+#include <array>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <vector>
@@ -13,6 +15,7 @@
 #include <common/mmo.hpp> // struct party
 
 struct block_list;
+struct mob_data;
 
 #define MAX_BG_MEMBERS 30
 
@@ -45,7 +48,6 @@ struct s_battleground_map {
 	uint16 mapindex; ///< Index of the map
 	s_battleground_team team1, team2; ///< Team data
 	std::string bgcallscript; ///< Script to be called when players join the battleground
-	bool isReserved; ///< Reserve BG maps that are used so that the system won't create multiple BG instances on the same map
 };
 
 /// Enum for queue state tracking
@@ -65,6 +67,8 @@ struct s_battleground_queue {
 	int32 required_players; ///< Amount of players required on each side to start
 	int32 max_players; ///< Maximum amount of players on each side
 	int32 accepted_players; ///< Amount of players who accepted the offer to enter the battleground
+	int32 ready_players = 0; ///< Number of human entries invited for this start
+	std::vector<uint32> ready_accepted; ///< Characters who accepted the current ready check
 	e_queue_state state; ///< See @e_queue_state
 	int32 tid_expire; ///< Timer ID associated with the time out at the ready to enter window
 	int32 tid_start; ///< Timer ID associated with the start delay
@@ -80,6 +84,7 @@ struct s_battleground_type {
 	int32 min_lvl; ///< Minimum level to participate in this battleground type
 	int32 max_lvl; ///< Maximum level to participate in this battleground type
 	std::vector<s_battleground_map> maps; ///< List of battleground locations
+	std::size_t next_map = 0; ///< Next castle for Conquest or Rush.
 	uint32 deserter_time; ///< Amount of time a player is marked deserter (seconds)
 	uint32 start_delay; ///< Amount of time before the start message is sent to players (seconds)
 	bool solo; ///< Ability to join a queue as an individual.
@@ -156,6 +161,22 @@ bool bg_queue_on_ready(const char *name, std::shared_ptr<s_battleground_queue> q
 void bg_queue_on_accept_invite(map_session_data *sd);
 void bg_queue_start_battleground(std::shared_ptr<s_battleground_queue> queue);
 bool bg_member_respawn(map_session_data *sd);
+enum class BgPopulationMode : uint8 { none, kvm, deathmatch, ctf, custom_pvp, custom_emperium, tierra, flavius, stone_control, domination, double_inferno, bossnia, conquest, rush };
+using BgPopulationGuardians = std::array<std::array<int32, 2>, 2>;
+bool bg_population_fill( BgPopulationMode mode, int16 map, int32 team_a, int32 team_b, int32 size_a, int32 size_b,
+	int32 min_base_level = 0, int32 max_base_level = 0 );
+void bg_population_phase( int32 team, bool active, bool finishing );
+void bg_population_flag( int32 team, int32 status, int32 carrier, int16 x, int16 y );
+void bg_population_stone( int32 team, int32 stone, int32 owner, int32 carrier, int16 x, int16 y );
+void bg_population_domination( int32 team, int32 base, int32 owner, int32 count_a, int32 count_b );
+bool bg_population_objectives( int32 team, int32 objective_a, int32 objective_b, const BgPopulationGuardians& guardians = {} );
+bool bg_population_bossnia( int32 team, int32 flag, int32 guardian_a, int32 guardian_b );
+void bg_population_castle( int32 team, int32 defender, int32 stage );
+bool bg_population_guardian_target( const map_session_data& fighter, const mob_data& guardian );
+bool bg_population_objective_event( map_session_data* player, const mob_data& objective );
+bool bg_population_single_life( const map_session_data& sd );
+bool bg_population_can_fight( const block_list& source, const block_list& target );
+void bg_population_on_death( map_session_data& victim, block_list* killer );
 void bg_send_message( const map_session_data* sd, const char *mes, size_t len );
 
 void do_init_battleground(void);

@@ -767,6 +767,7 @@ public:
 	uint16 pvp_won, pvp_lost;
 
 	char eventqueue[MAX_EVENTQUEUE][EVENT_NAME_LENGTH];
+	uint64 eventqueue_run[MAX_EVENTQUEUE]{}, eventtimer_run[MAX_EVENTTIMER]{};
 	int32 eventtimer[MAX_EVENTTIMER];
 	uint16 eventcount; // [celest]
 
@@ -1595,7 +1596,7 @@ bool pc_setregistry_str(map_session_data *sd, int64 reg, const char *val);
 bool pc_setreg2(map_session_data *sd, const char *reg, int64 val);
 int64 pc_readreg2( const map_session_data* sd, const char *reg);
 
-bool pc_addeventtimer(map_session_data *sd,int32 tick,const char *name);
+bool pc_addeventtimer(map_session_data *sd,int32 tick,const char *name,uint64 event_run = 0);
 bool pc_deleventtimer(map_session_data *sd,const char *name);
 void pc_cleareventtimer(map_session_data *sd);
 void pc_addeventtimercount(map_session_data *sd,const char *name,int32 tick);

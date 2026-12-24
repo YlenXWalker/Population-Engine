@@ -3,8 +3,13 @@
 
 #include "guild.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <memory>
+#include <numeric>
+#include <string>
+#include <string_view>
+#include <unordered_map>
 
 #include <common/cbasetypes.hpp>
 #include <common/database.hpp>
@@ -29,12 +34,16 @@
 #include "mob.hpp"
 #include "npc.hpp"
 #include "pc.hpp"
+#include "population_engine.hpp"
+#include "script.hpp"
+#include "status.hpp"
 #include "storage.hpp"
 #include "trade.hpp"
 
 using namespace rathena;
 
 std::unordered_map<int32, std::shared_ptr<MapGuild>> guild_db;
+static std::unordered_map<int32, std::shared_ptr<MapGuild>> local_guilds;
 CastleDatabase castle_db;
 
 static DBMap* guild_expcache_db; // uint32 char_id -> struct guild_expcache*
@@ -519,7 +528,32 @@ void CastleDatabase::loadingFinished(){
 
 /// lookup: guild id -> guild
 std::shared_ptr<MapGuild> guild_search(int32 guild_id) {
-	return util::umap_find(guild_db, guild_id);
+	if (auto guild = util::umap_find(guild_db, guild_id))
+		return guild;
+	return util::umap_find(local_guilds, guild_id);
+}
+
+std::shared_ptr<MapGuild> guild_create_local(int32 guild_id, const char* name, int16 max_members) {
+	if (guild_id <= 0 || max_members <= 0 || max_members > MAX_GUILD ||
+		guild_db.count(guild_id) || local_guilds.count(guild_id))
+		return nullptr;
+	auto guild = std::make_shared<MapGuild>();
+	guild->guild.guild_id = guild_id;
+	guild->guild.guild_lv = 1;
+	guild->guild.max_member = max_members;
+	safestrncpy(guild->guild.name, name, sizeof(guild->guild.name));
+	safestrncpy(guild->guild.position[0].name, "Captain", sizeof(guild->guild.position[0].name));
+	safestrncpy(guild->guild.position[1].name, "Fighter", sizeof(guild->guild.position[1].name));
+	local_guilds.emplace(guild_id, guild);
+	return guild;
+}
+
+void guild_remove_local(const std::shared_ptr<MapGuild>& guild) {
+	if (!guild)
+		return;
+	const auto it = local_guilds.find(guild->guild.guild_id);
+	if (it != local_guilds.end() && it->second == guild)
+		local_guilds.erase(it);
 }
 
 /// lookup: guild name -> guild
@@ -2711,6 +2745,247 @@ static int32 guild_expcache_db_final(DBKey key, DBData *data, va_list ap) {
 	return 0;
 }
 
+namespace {
+
+struct WoESePopulationCell {
+	int16 x;
+	int16 y;
+};
+
+struct WoESePopulation {
+	int32 attacker = 0;
+	int32 duration = 900;
+	WoESePopulationCell entrance{};
+	WoESePopulationCell defense{};
+	WoESePopulationCell lane{};
+	int16 lane_min_y = 0;
+	PopulationSiegePortal script_portal;
+};
+
+class WoESePopulationDatabase : public TypesafeYamlDatabase<int32, WoESePopulation> {
+	bool parseCell( const ryml::NodeRef& node, const std::string& key, WoESePopulationCell& cell ){
+		if( !this->nodeExists( node, key ) ){
+			this->invalidWarning( node, "Expected coordinates for %s.\n", key.c_str() );
+			return false;
+		}
+		const auto position = node[c4::to_csubstr( key )];
+		if( !position.is_map() || !this->nodesExist( position, { "X", "Y" } ) ||
+			!position["X"].has_val() || !position["Y"].has_val() ||
+			!this->asInt16( position, "X", cell.x ) || !this->asInt16( position, "Y", cell.y ) ||
+			cell.x <= 0 || cell.y <= 0 ){
+			this->invalidWarning( position, "Expected positive X and Y coordinates for %s.\n", key.c_str() );
+			return false;
+		}
+		return true;
+	}
+
+public:
+	WoESePopulationDatabase() : TypesafeYamlDatabase( "POPULATION_WOE_SE_DB", 1 ){
+	}
+
+	const std::string getDefaultLocation() override{
+		return std::string( db_path ) + "/population_woe_se.yml";
+	}
+
+	uint64 parseBodyNode( const ryml::NodeRef& node ) override{
+		std::string map;
+		if( !node.is_map() || !this->nodeExists( node, "Map" ) || !node["Map"].has_val() ||
+			!this->asString( node, "Map", map ) ){
+			this->invalidWarning( node, "Expected a map name for the Population WoE SE entry.\n" );
+			return 0;
+		}
+		const auto castle = castle_db.mapname2gc( map.c_str() );
+		if( !castle ){
+			this->invalidWarning( node["Map"], "Expected a castle map name.\n" );
+			return 0;
+		}
+
+		const auto previous = this->find( castle->castle_id );
+		auto profile = previous ? std::make_shared<WoESePopulation>( *previous ) : std::make_shared<WoESePopulation>();
+		if( this->nodeExists( node, "AttackerGuildId" ) &&
+			( !node["AttackerGuildId"].has_val() || !this->asInt32( node, "AttackerGuildId", profile->attacker ) ||
+			  profile->attacker < 0 ) ){
+			this->invalidWarning( node["AttackerGuildId"], "Expected a nonnegative guild ID.\n" );
+			return 0;
+		}
+		if( this->nodeExists( node, "DurationSeconds" ) &&
+			( !node["DurationSeconds"].has_val() || !this->asInt32( node, "DurationSeconds", profile->duration ) ||
+			  profile->duration <= 0 ) ){
+			this->invalidWarning( node["DurationSeconds"], "Expected a positive duration in seconds.\n" );
+			return 0;
+		}
+		if( ( !previous || this->nodeExists( node, "Entrance" ) ) && !this->parseCell( node, "Entrance", profile->entrance ) )
+			return 0;
+		if( ( !previous || this->nodeExists( node, "Defense" ) ) && !this->parseCell( node, "Defense", profile->defense ) )
+			return 0;
+		if( !previous || this->nodeExists( node, "Lane" ) ){
+			if( !this->parseCell( node, "Lane", profile->lane ) )
+				return 0;
+			const auto lane = node["Lane"];
+			profile->lane_min_y = profile->lane.y;
+			if( this->nodeExists( lane, "MinimumY" ) &&
+				( !lane["MinimumY"].has_val() || !this->asInt16( lane, "MinimumY", profile->lane_min_y ) ||
+				  profile->lane_min_y <= 0 || profile->lane_min_y > profile->lane.y ) ){
+				this->invalidWarning( lane["MinimumY"], "Expected a positive MinimumY no greater than Y.\n" );
+				return 0;
+			}
+		}
+		if( this->nodeExists( node, "ScriptPortal" ) ){
+			WoESePopulationCell source{};
+			if( !this->parseCell( node, "ScriptPortal", source ) )
+				return 0;
+			const auto portal = node["ScriptPortal"];
+			int16 x = 0, y = 0;
+			if( !this->nodesExist( portal, { "DestinationX", "DestinationY" } ) ||
+				!portal["DestinationX"].has_val() || !portal["DestinationY"].has_val() ||
+				!this->asInt16( portal, "DestinationX", x ) || !this->asInt16( portal, "DestinationY", y ) || x <= 0 || y <= 0 ){
+				this->invalidWarning( portal, "Expected positive destination coordinates for ScriptPortal.\n" );
+				return 0;
+			}
+			profile->script_portal = { source.x, source.y, x, y };
+		}
+		this->put( castle->castle_id, profile );
+		return 1;
+	}
+};
+
+WoESePopulationDatabase woe_se_population_db;
+
+struct WoEPopulationPending {
+	int32 timer;
+	int32 defender;
+	int32 attempts;
+};
+
+std::unordered_map<int32, WoEPopulationPending> woe_population_pending;
+
+bool woe_population_active( const guild_castle& castle, int16 m ){
+	const auto flag = castle.type == WOE_THIRD_EDITION ? MF_GVG_TE : MF_GVG;
+	return m >= 0 && map_getmapflag( m, flag ) && npc_name2id( castle.castle_event );
+}
+
+bool woe_population_novice_guild( const MapGuild& guild ){
+	const auto& skills = guild.guild.skill;
+	const auto end = std::begin( skills ) + ( GD_DEVELOPMENT - GD_SKILLBASE ) + 1;
+	return !guild_checkskill( guild.guild, GD_EMERGENCYCALL ) &&
+		std::accumulate( std::begin( skills ), end, 0,
+			[]( int32 total, const auto& skill ){ return total + skill.lv; } ) <= 9;
+}
+
+bool woe_population_spawn( const guild_castle& castle, const WoESePopulation& profile, int32 defender ){
+	const int16 m = map_mapindex2mapid( castle.mapindex );
+	if( !woe_population_active( castle, m ) || !profile.attacker || castle.guild_id != defender )
+		return false;
+	if( std::string_view( map_mapid2mapname( m ) ).substr( 0, 7 ) == "nguild_" ){
+		const auto attacker_guild = guild_search( profile.attacker );
+		const auto defender_guild = guild_search( defender );
+		if( !attacker_guild || !defender_guild || !woe_population_novice_guild( *attacker_guild ) ||
+			!woe_population_novice_guild( *defender_guild ) )
+			return false;
+	}
+	// The native castle manager may have placed a wall over the preferred lane.
+	int16 lane_y = profile.lane.y;
+	while( lane_y > profile.lane_min_y && map_getcell( m, profile.lane.x, lane_y, CELL_CHKNOREACH ) )
+		--lane_y;
+	return population_siege_start( m, profile.attacker, defender, profile.entrance.x, profile.entrance.y,
+		profile.defense.x, profile.defense.y, profile.lane.x, lane_y, profile.duration, profile.script_portal );
+}
+
+TIMER_FUNC( woe_population_start_timer ){
+	const auto pending = woe_population_pending.find( id );
+	if( pending == woe_population_pending.end() || pending->second.timer != tid )
+		return 0;
+	const auto castle = castle_db.find( id );
+	const auto profile = woe_se_population_db.find( id );
+	const auto defender = pending->second.defender;
+	if( castle && profile && castle->guild_id == defender &&
+		woe_population_active( *castle, map_mapindex2mapid( castle->mapindex ) ) ){
+		if( !guild_search( profile->attacker ) || !guild_search( defender ) ){
+			if( ++pending->second.attempts < 5 ){
+				pending->second.timer = add_timer( tick + 1000, woe_population_start_timer, id, 0 );
+				return 0;
+			}
+		}else if( !woe_population_spawn( *castle, *profile, defender ) ){
+			ShowDebug( "Population WoE could not start at %s.\n", mapindex_id2name( castle->mapindex ) );
+		}
+	}
+	woe_population_pending.erase( pending );
+	return 0;
+}
+
+} // namespace
+
+bool guild_woe_se_castle_active( const char* map ){
+	const auto castle = castle_db.mapname2gc( map );
+	return castle && castle->type == WOE_SECOND_EDITION && agit2_flag != 0;
+}
+
+int32 guild_woe_se_population_attacker( const char* map ){
+	const auto castle = castle_db.mapname2gc( map );
+	const auto profile = castle ? woe_se_population_db.find( castle->castle_id ) : nullptr;
+	return profile ? profile->attacker : 0;
+}
+
+bool guild_woe_se_population_start( const char* map, int32 defender ){
+	const auto castle = castle_db.mapname2gc( map );
+	const auto profile = castle ? woe_se_population_db.find( castle->castle_id ) : nullptr;
+	return profile && castle->type == WOE_SECOND_EDITION && guild_woe_se_castle_active( map ) &&
+		woe_population_spawn( *castle, *profile, defender );
+}
+
+void guild_woe_population_start( const char* map ){
+	const auto castle = castle_db.mapname2gc( map );
+	const auto profile = castle ? woe_se_population_db.find( castle->castle_id ) : nullptr;
+	if( !profile || castle->type == WOE_SECOND_EDITION || !profile->attacker || !castle->guild_id ||
+		profile->attacker == castle->guild_id || !woe_population_active( *castle, map_mapindex2mapid( castle->mapindex ) ) ||
+		woe_population_pending.count( castle->castle_id ) )
+		return;
+	guild_request_info( profile->attacker );
+	guild_request_info( castle->guild_id );
+	const int32 timer = add_timer( gettick() + 1000, woe_population_start_timer, castle->castle_id, 0 );
+	woe_population_pending.emplace( castle->castle_id, WoEPopulationPending{ timer, castle->guild_id, 0 } );
+}
+
+void guild_woe_population_stop( const char* map ){
+	const auto castle = castle_db.mapname2gc( map );
+	if( !castle || castle->type == WOE_SECOND_EDITION )
+		return;
+	const auto pending = woe_population_pending.find( castle->castle_id );
+	if( pending != woe_population_pending.end() ){
+		delete_timer( pending->second.timer, woe_population_start_timer );
+		woe_population_pending.erase( pending );
+	}
+	population_siege_stop( map_mapindex2mapid( castle->mapindex ) );
+}
+
+bool guild_woe_preserve_mob( const mob_data& mob ){
+	if( !mob.guardian_data || !mob.guardian_data->castle )
+		return false;
+	const auto& castle = *mob.guardian_data->castle;
+	if( map_mapindex2mapid( castle.mapindex ) != mob.m || castle.type == WOE_SECOND_EDITION )
+		return false;
+	// Classic managers recreate purchased Guardians themselves during OnAgitInit.
+	return mob.mob_id == MOBID_EMPERIUM && castle.guild_id &&
+		map_getmapflag( mob.m, castle.type == WOE_THIRD_EDITION ? MF_GVG_TE : MF_GVG );
+}
+
+void guild_woe_restore_after_reload(){
+	for( const auto& entry : castle_db ){
+		const auto& castle = *entry.second;
+		if( castle.type == WOE_SECOND_EDITION )
+			continue;
+		const int16 map = map_mapindex2mapid( castle.mapindex );
+		const bool training = castle.type == WOE_THIRD_EDITION;
+		if( (training ? agit3_flag : agit_flag) && map >= 0 && npc_name2id( castle.castle_event ) ){
+			map_setmapflag( map, training ? MF_GVG_TE : MF_GVG, true );
+			if( castle.guild_id && std::string_view( map_mapid2mapname( map ) ).substr( 0, 7 ) != "nguild_" ){
+				const auto event = std::string( castle.castle_event ) + (training ? "::OnEmpSpawn" : "::OnStartArena");
+				npc_event_do( event.c_str() );
+			}
+		}
+	}
+}
+
 /* called when scripts are reloaded/unloaded */
 void guild_flags_clear(void) {
 	int32 i;
@@ -2731,14 +3006,22 @@ void do_init_guild(void) {
 
 	castle_db.load();
 	guild_skill_tree_db.load();
+	if( !woe_se_population_db.load() ){
+		woe_se_population_db.clear();
+		ShowError( "Failed to load Population WoE castle settings. WoE will run without Population squads.\n" );
+	}
 
 	add_timer_func_list(guild_payexp_timer,"guild_payexp_timer");
 	add_timer_func_list(guild_send_xy_timer, "guild_send_xy_timer");
+	add_timer_func_list( woe_population_start_timer, "woe_population_start_timer" );
 	add_timer_interval(gettick()+GUILD_PAYEXP_INTERVAL,guild_payexp_timer,0,0,GUILD_PAYEXP_INTERVAL);
 	add_timer_interval(gettick()+GUILD_SEND_XY_INTERVAL,guild_send_xy_timer,0,0,GUILD_SEND_XY_INTERVAL);
 }
 
 void do_final_guild(void) {
+	for( const auto& pending : woe_population_pending )
+		delete_timer( pending.second.timer, woe_population_start_timer );
+	woe_population_pending.clear();
 	for (auto &it : castle_db) {
 		if (it.second && it.second->temp_guardians) {
 			aFree(it.second->temp_guardians);
@@ -2754,6 +3037,8 @@ void do_final_guild(void) {
 	}
 
 	guild_db.clear();
+	local_guilds.clear();
+	woe_se_population_db.clear();
 	castle_db.clear();
 	guild_expcache_db->destroy(guild_expcache_db,guild_expcache_db_final);
 	guild_infoevent_db->destroy(guild_infoevent_db,eventlist_db_final);

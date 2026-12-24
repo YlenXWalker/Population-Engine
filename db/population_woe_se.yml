@@ -1,0 +1,114 @@
+# This file is a part of rAthena.
+#   Copyright(C) 2026 rAthena Development Team
+#   https://rathena.org - https://github.com/rathena
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <http://www.gnu.org/licenses/>.
+#
+###########################################################################
+# Population WoE Database
+###########################################################################
+#
+# Castle Settings
+#
+# This file contains the Second Edition routes and imports the other editions.
+# The legacy SE filename and Header.Type are retained for existing imports.
+# The current castle owner defends. An attacker must be an existing guild
+# other than the owner or its allies. Native WoE controls when a castle opens.
+# Put local overrides in db/import/population_woe_se.yml.
+# ScriptPortal must match the NPC's Population branch; it does not change
+# player warp destinations or enable new scripted warps.
+#
+###########################################################################
+# - Map                     Castle map name in the active castle database.
+#   AttackerGuildId         Sponsoring guild ID. Use 0 to disable Population. (Default: 0)
+#   DurationSeconds         Maximum Population round length in seconds. Must be positive. (Default: 900)
+#   Entrance:               Attacker spawn cell. Required for new entries.
+#     X                     Positive X coordinate on Map.
+#     Y                     Positive Y coordinate on Map.
+#   Defense:                Defender spawn cell. Required for new entries.
+#     X                     Positive X coordinate on Map.
+#     Y                     Positive Y coordinate on Map.
+#   Lane:                   Defensive precast and trap lane. Required for new entries.
+#     X                     Positive X coordinate on Map.
+#     Y                     Positive Y coordinate on Map.
+#     MinimumY              Lowest Y to try if the lane is blocked. Must be positive and at most Y. (Default: Lane.Y)
+#   ScriptPortal:           Route through an existing scripted same-map warp. (Default: None)
+#     X                     Positive X coordinate of the warp NPC.
+#     Y                     Positive Y coordinate of the warp NPC.
+#     DestinationX          Positive X coordinate of the Population exit used by the NPC.
+#     DestinationY          Positive Y coordinate of the Population exit used by the NPC.
+###########################################################################
+
+Header:
+  Type: POPULATION_WOE_SE_DB
+  Version: 1
+
+Body:
+  - Map: arug_cas03
+    AttackerGuildId: 0
+    Entrance: { X: 141, Y: 45 }
+    Defense: { X: 141, Y: 295 }
+    Lane: { X: 141, Y: 284, MinimumY: 276 }
+  - Map: arug_cas01
+    AttackerGuildId: 0
+    Entrance: { X: 275, Y: 93 }
+    Defense: { X: 87, Y: 221 }
+    Lane: { X: 87, Y: 233 }
+  - Map: arug_cas02
+    AttackerGuildId: 0
+    Entrance: { X: 139, Y: 31 }
+    Defense: { X: 89, Y: 258 }
+    Lane: { X: 94, Y: 269 }
+  - Map: arug_cas04
+    AttackerGuildId: 0
+    Entrance: { X: 141, Y: 45 }
+    Defense: { X: 141, Y: 295 }
+    Lane: { X: 141, Y: 284, MinimumY: 276 }
+  - Map: arug_cas05
+    AttackerGuildId: 0
+    Entrance: { X: 141, Y: 45 }
+    Defense: { X: 141, Y: 295 }
+    Lane: { X: 141, Y: 284, MinimumY: 276 }
+  - Map: schg_cas01
+    AttackerGuildId: 0
+    Entrance: { X: 119, Y: 8 }
+    Defense: { X: 120, Y: 274 }
+    Lane: { X: 120, Y: 252 }
+  - Map: schg_cas02
+    AttackerGuildId: 0
+    Entrance: { X: 339, Y: 78 }
+    Defense: { X: 161, Y: 193 }
+    Lane: { X: 161, Y: 204 }
+  - Map: schg_cas03
+    AttackerGuildId: 0
+    Entrance: { X: 337, Y: 330 }
+    Defense: { X: 338, Y: 201 }
+    Lane: { X: 327, Y: 203 }
+  - Map: schg_cas04
+    AttackerGuildId: 0
+    Entrance: { X: 119, Y: 8 }
+    Defense: { X: 120, Y: 274 }
+    Lane: { X: 120, Y: 252 }
+  - Map: schg_cas05
+    AttackerGuildId: 0
+    Entrance: { X: 119, Y: 8 }
+    Defense: { X: 120, Y: 274 }
+    Lane: { X: 120, Y: 252 }
+
+Footer:
+  Imports:
+  - Path: db/population_woe_classic.yml
+  - Path: db/re/population_woe_te.yml
+    Mode: Renewal
+  - Path: db/import/population_woe_se.yml

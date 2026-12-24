@@ -10,12 +10,12 @@ struct status_change {
 	bool hasSCE(sc_type sc) const { return active.count(static_cast<int>(sc)) != 0; }
 };
 struct map_session_data {
-	int id = 0, type = BL_PC, m = 0, x = 10, y = 10;
+	int id = 0, type = BL_PC, m = 0, x = 10, y = 10, bg_id = 0;
 	map_session_data* prev = this;
 	bool dead = false;
 	struct { bool active = true, warping = false, population_combat = false; } state;
-	struct { int party_id = 7; uint32 char_id = 0; } status;
-	struct { uint32 companion_owner = 0; int arena_team = 0; bool arena_eliminated = false; } pop;
+	struct { int party_id = 7, guild_id = 0; uint32 char_id = 0; } status;
+	struct { uint32 companion_owner = 0; int arena_team = 0; bool bg_fighter = false, siege_fighter = false, arena_eliminated = false; } pop;
 	struct { uint32 hp = 100, max_hp = 100; } battle_status;
 	status_change sc;
 };
@@ -26,6 +26,13 @@ const status_change* status_get_sc(const map_session_data* sd) { return &sd->sc;
 bool population_engine_arena_is_ally(const map_session_data* a, const map_session_data* b) {
 	if (!a->pop.arena_team && !b->pop.arena_team) return false;
 	return (a->pop.arena_team ? a->pop.arena_team : 2) == (b->pop.arena_team ? b->pop.arena_team : 2);
+}
+int32 population_siege_sponsor_guild(int32 map, int32 guild) {
+	if (map == 0 && guild == 0x75000001)
+		return 10;
+	if (map == 0 && guild == 0x75000002)
+		return 11;
+	return guild;
 }
 std::vector<map_session_data*> sessions;
 map_session_data* map_charid2sd(uint32 cid) {
@@ -93,5 +100,21 @@ int main() {
 	shell.pop.arena_team = 2;
 	CHECK(population_shell_is_support_ally(&shell, &owner));
 	CHECK(!population_shell_is_support_ally(&shell, &enemy));
+	shell.pop.arena_team = 0;
+	shell.pop.bg_fighter = member.pop.bg_fighter = true;
+	shell.bg_id = owner.bg_id = 1;
+	member.bg_id = 2;
+	CHECK(population_shell_is_support_ally(&shell, &owner));
+	CHECK(!population_shell_is_support_ally(&shell, &member));
+	CHECK(!population_shell_is_support_ally(&shell, &ambient));
+	owner.bg_id = 3;
+	CHECK(!population_shell_is_support_ally(&shell, &owner));
+	shell.pop.bg_fighter = member.pop.bg_fighter = false;
+	shell.pop.siege_fighter = true;
+	shell.status.guild_id = 0x75000001;
+	owner.status.guild_id = 10;
+	member.status.guild_id = 0x75000002;
+	CHECK(population_shell_is_support_ally(&shell, &owner));
+	CHECK(!population_shell_is_support_ally(&shell, &member));
 	return 0;
 }

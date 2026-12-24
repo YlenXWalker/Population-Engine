@@ -1,0 +1,149 @@
+# This file is a part of rAthena.
+#   Copyright(C) 2026 rAthena Development Team
+#   https://rathena.org - https://github.com/rathena
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <http://www.gnu.org/licenses/>.
+#
+###########################################################################
+# Population WoE Database
+###########################################################################
+#
+# First Edition and Novice Guild Wars Castle Settings
+#
+# Loaded by db/population_woe_se.yml in both rulesets. Local overrides go
+# in db/import/population_woe_se.yml. The current castle owner defends.
+#
+###########################################################################
+# - Map                     Castle map name in the active castle database.
+#   AttackerGuildId         Sponsoring guild ID. Use 0 to disable Population. (Default: 0)
+#   DurationSeconds         Maximum Population round length in seconds. Must be positive. (Default: 900)
+#   Entrance:               Attacker spawn cell. Required for new entries.
+#     X                     Positive X coordinate on Map.
+#     Y                     Positive Y coordinate on Map.
+#   Defense:                Defender spawn cell. Required for new entries.
+#     X                     Positive X coordinate on Map.
+#     Y                     Positive Y coordinate on Map.
+#   Lane:                   Defensive precast and trap lane. Required for new entries.
+#     X                     Positive X coordinate on Map.
+#     Y                     Positive Y coordinate on Map.
+#     MinimumY              Lowest Y to try if the lane is blocked. Must be positive and at most Y. (Default: Lane.Y)
+#   ScriptPortal:           Route through an existing scripted same-map warp. (Default: None)
+#     X                     Positive X coordinate of the warp NPC.
+#     Y                     Positive Y coordinate of the warp NPC.
+#     DestinationX          Positive X coordinate of the Population exit used by the NPC.
+#     DestinationY          Positive Y coordinate of the Population exit used by the NPC.
+###########################################################################
+
+Header:
+  Type: POPULATION_WOE_SE_DB
+  Version: 1
+
+Body:
+  - Map: aldeg_cas01
+    Entrance: { X: 34, Y: 248 }
+    Defense: { X: 216, Y: 22 }
+    Lane: { X: 215, Y: 34 }
+  - Map: aldeg_cas02
+    Entrance: { X: 88, Y: 163 }
+    Defense: { X: 213, Y: 23 }
+    Lane: { X: 205, Y: 12 }
+  - Map: aldeg_cas03
+    Entrance: { X: 114, Y: 286 }
+    Defense: { X: 204, Y: 31 }
+    Lane: { X: 215, Y: 34 }
+  - Map: aldeg_cas04
+    Entrance: { X: 149, Y: 17 }
+    Defense: { X: 36, Y: 217 }
+    Lane: { X: 36, Y: 206 }
+    ScriptPortal: { X: 132, Y: 231, DestinationX: 14, DestinationY: 196 }
+  - Map: aldeg_cas05
+    Entrance: { X: 216, Y: 103 }
+    Defense: { X: 27, Y: 101 }
+    Lane: { X: 16, Y: 93 }
+  - Map: gefg_cas01
+    Entrance: { X: 95, Y: 178 }
+    Defense: { X: 197, Y: 182 }
+    Lane: { X: 190, Y: 171 }
+  - Map: gefg_cas02
+    Entrance: { X: 70, Y: 143 }
+    Defense: { X: 176, Y: 179 }
+    Lane: { X: 165, Y: 171 }
+  - Map: gefg_cas03
+    Entrance: { X: 60, Y: 286 }
+    Defense: { X: 244, Y: 166 }
+    Lane: { X: 235, Y: 177 }
+  - Map: gefg_cas04
+    Entrance: { X: 24, Y: 149 }
+    Defense: { X: 174, Y: 176 }
+    Lane: { X: 172, Y: 187 }
+  - Map: gefg_cas05
+    Entrance: { X: 99, Y: 200 }
+    Defense: { X: 193, Y: 184 }
+    Lane: { X: 195, Y: 173 }
+  - Map: payg_cas01
+    Entrance: { X: 214, Y: 48 }
+    Defense: { X: 139, Y: 140 }
+    Lane: { X: 128, Y: 138 }
+  - Map: payg_cas02
+    Entrance: { X: 272, Y: 57 }
+    Defense: { X: 38, Y: 25 }
+    Lane: { X: 33, Y: 14 }
+  - Map: payg_cas03
+    Entrance: { X: 226, Y: 26 }
+    Defense: { X: 268, Y: 265 }
+    Lane: { X: 265, Y: 254 }
+  - Map: payg_cas04
+    Entrance: { X: 252, Y: 271 }
+    Defense: { X: 270, Y: 28 }
+    Lane: { X: 270, Y: 39 }
+  - Map: payg_cas05
+    Entrance: { X: 62, Y: 227 }
+    Defense: { X: 29, Y: 30 }
+    Lane: { X: 29, Y: 41 }
+  - Map: prtg_cas01
+    Entrance: { X: 99, Y: 32 }
+    Defense: { X: 197, Y: 198 }
+    Lane: { X: 198, Y: 187 }
+  - Map: prtg_cas02
+    Entrance: { X: 43, Y: 229 }
+    Defense: { X: 158, Y: 174 }
+    Lane: { X: 147, Y: 172 }
+  - Map: prtg_cas03
+    Entrance: { X: 168, Y: 12 }
+    Defense: { X: 15, Y: 220 }
+    Lane: { X: 27, Y: 221 }
+  - Map: prtg_cas04
+    Entrance: { X: 86, Y: 13 }
+    Defense: { X: 291, Y: 13 }
+    Lane: { X: 280, Y: 15 }
+  - Map: prtg_cas05
+    Entrance: { X: 17, Y: 235 }
+    Defense: { X: 266, Y: 265 }
+    Lane: { X: 267, Y: 276 }
+  - Map: nguild_alde
+    Entrance: { X: 34, Y: 248 }
+    Defense: { X: 216, Y: 23 }
+    Lane: { X: 215, Y: 35 }
+  - Map: nguild_gef
+    Entrance: { X: 34, Y: 140 }
+    Defense: { X: 198, Y: 183 }
+    Lane: { X: 196, Y: 172 }
+  - Map: nguild_pay
+    Entrance: { X: 214, Y: 48 }
+    Defense: { X: 139, Y: 140 }
+    Lane: { X: 128, Y: 138 }
+  - Map: nguild_prt
+    Entrance: { X: 99, Y: 32 }
+    Defense: { X: 197, Y: 198 }
+    Lane: { X: 198, Y: 187 }

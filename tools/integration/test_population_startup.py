@@ -101,7 +101,7 @@ def main():
     if result.returncode or any(message in log.lower() for message in failures):
         raise RuntimeError('Population startup check failed; see ' + str(output / 'run.log'))
     passed = [line for line in result.stdout.splitlines() if line.startswith('PASS:')]
-    if len(passed) != 11:
+    if len(passed) != 14:
         raise RuntimeError('Missing startup assertions; see ' + str(output / 'run.log'))
     print('\n'.join(passed))
     return 0

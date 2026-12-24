@@ -11799,3 +11799,98 @@ Set position for NPC dialog in pixels.
 Set position for NPC dialog in screen size percent.
 
 ---------------------------------------
+//
+Population Engine commands
+//
+---------------------------------------
+
+*population_companion_recruit(<job id>)
+*population_companion_dismiss()
+*population_companion_count()
+*population_hangout_spawn("<map name>",<x>,<y>,<job id>,"<name>")
+
+Manage transient Population party companions for the attached player (up to 4
+slots while party leader) or spawn a temporary hangout actor. Recruits persist
+in the owner's character registry until `population_engine_companion_duration_seconds`
+expires, dismissal, or leaving the party.
+
+---------------------------------------
+
+*population_arena_check(<team size>)
+*population_arena_register(<team size>,<opponent job array>[<first index>])
+*population_arena_cancel()
+
+Checks or registers the attached character and their full party (1 to 10
+members) for a private Population Arena instance. Supply one array element per
+opponent (0 for random or a job ID from `population_arena_jobs()`). `check` and
+`register` return `""` on success or an error string; `cancel` returns 1 if an
+active registration or match was stopped, else 0.
+
+---------------------------------------
+
+*population_arena_start("<map name>",<shell count>{,<x>,<y>{,<job id>{,<team>{,<owner char id>}}}})
+*population_arena_stop "<map name>";
+*population_arena_jobs()
+*population_arena_position("<map name>",<team>,<axis>)
+*population_arena_result("<map name>",<owner char id>)
+
+Spawn, query, or stop Population Arena fighters on `<map name>`. `<team>` is 1
+for opponents or 2 for allied shells; `<axis>` 0 returns rally X and 1 returns
+rally Y; `population_arena_result` returns 0 while running, 1 on victory, -1 on
+defeat, and -2 when invalid.
+
+---------------------------------------
+
+*population_siege_start("<map name>",<attacker guild id>,<defender guild id>,<entrance x>,<entrance y>,<room x>,<room y>,<lane x>,<lane y>{,<duration seconds>})
+*population_siege_stop("<map name>")
+*population_siege_sponsor()
+*population_siege_fighter()
+*woe_se_castle_active("<map name>")
+*woe_se_population_attacker("<map name>")
+*woe_se_population_start("<map name>",<defender guild id>)
+*woe_population_start("<map name>")
+*woe_population_stop("<map name>")
+
+Start, query, or stop 5v5 Population GvG and opt-in War of Emperium siege
+squads (`db/population_woe_se.yml`, `db/population_woe_classic.yml`,
+`db/re/population_woe_te.yml`).
+
+---------------------------------------
+
+*bg_population_objectives(<bg id>,<team>,<crystal gid>{,<g1a>,<g1b>,<g2a>,<g2b>})
+*bg_population_phase(<bg id>,<phase>)
+*bg_population_fighter()
+*bg_team_map(<bg id>)
+
+Coordinate Population Battleground objectives, round phases, and team arena
+lookups for stock KVM, Tierra Gorge, and Flavius controllers.
+
+---------------------------------------
+
+*worldevent_enabled()
+*worldevent_type()
+*worldevent_phase()
+*worldevent_admin(<event type>,<start>)
+*worldevent_join(<event type>)
+*worldevent_arrived()
+*worldevent_lms_start()
+*worldevent_population_dice(<losing box>)
+*worldevent_population_score()
+*worldevent_population_alive()
+*worldevent_reward()
+*worldevent_complete()
+*worldevent_delay(<milliseconds>)
+
+Builtins backing `npc/custom/population/event_manager.txt` for single-server
+scheduled and GM-started rounds with Population entrants.
+
+---------------------------------------
+
+*setarrow {<char_id>};
+*setbullet {<char_id>};
+*setkunai {<char_id>};
+
+Equip up to 500 eligible arrows, bullets/shells/grenades, or kunai matching the
+right-hand weapon without duplicating already-equipped stacks.
+
+---------------------------------------

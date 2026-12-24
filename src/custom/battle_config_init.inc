@@ -13,6 +13,7 @@
 
 
 { "population_engine_max_count",&battle_config.population_engine_max_count,1000,1,30000,},
+{ "population_engine_companion_duration_seconds",&battle_config.population_engine_companion_duration_seconds,1800,1,86400,},
 { "population_engine_equipment_strict_load",&battle_config.population_engine_equipment_strict_load,0,0,1,},
 { "population_engine_chat_enable",&battle_config.population_engine_chat_enable,0,0,1,},
 { "population_engine_chat_tick_ms",&battle_config.population_engine_chat_tick_ms,1500,500,600000,},

@@ -23,9 +23,11 @@ function	script	F_AgitStart	{
 	set .@empx, getarg(2);
 	set .@empy, getarg(3);
 
-	MapRespawnGuildID .@map$,GetCastleData(.@map$,1),2;
-	monster .@map$,.@empx,.@empy,"Emperium",1288,1,"Agit_"+.@castle$+"::OnAgitBreak";
+	MapRespawnGuildID .@map$,GetCastleData(.@map$,CD_GUILD_ID),2;
+	if (!mobcount(.@map$,"Agit_"+.@castle$+"::OnAgitBreak"))
+		monster .@map$,.@empx,.@empy,"Emperium",1288,1,"Agit_"+.@castle$+"::OnAgitBreak";
 	GvgOn .@map$;
+	woe_population_start .@map$;
 	if (GetCastleData(.@map$,1) != 0) return;
 	end;
 }
@@ -38,9 +40,10 @@ function	script	F_GuildBreak	{
 	killmonsterall .@map$;
 
 	Announce "Guild Base [" + GetCastleName(.@map$) + "] has been abandoned.",0;
-	disablenpc "Kafra Staff#"+.@castle$;
+	disablenpc "Kafra Service#"+.@castle$;
 
-	SetCastleData .@map$,0,0;
+	SetCastleData .@map$,CD_GUILD_ID,0;
+	woe_population_stop .@map$;
 	return;
 }
 
@@ -61,11 +64,12 @@ function	script	F_AgitBreak	{
 	SetCastleData .@map$, 3, .@Defence;
 
 	SetCastleData .@map$,1, .@GID;
+	woe_population_stop .@map$;
 	MapAnnounce .@map$,"The emperium has been destroyed.",bc_map,0x00CCFF;
 	Announce "The [" + GetCastleName(.@map$) + "] castle has been conquered by the [" + GetGuildName(.@GID) + "] guild.",bc_all;
 	donpcevent "::OnRecvCastle"+.@castle$;
 
-	disablenpc "Kafra Staff#"+.@castle$;
+	disablenpc "Kafra Service#"+.@castle$;
 
 	// remove investment data and kafra
 	for( set .@i, 4; .@i <= 9; set .@i, .@i+1 )
@@ -86,6 +90,7 @@ function	script	F_AgitEnd	{
 	set .@castle$, getarg(1);
 
 	GvgOff .@map$;
+	woe_population_stop .@map$;
 	// Disable the following if statment to keep empty
 	// castles from being aquired after after WoE ends.
 	if (GetCastleData(.@map$,1) == 0) return;

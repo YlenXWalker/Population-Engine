@@ -318,12 +318,14 @@ static const std::unordered_map<std::string, uint16_t> kJobNameMap = {
 
 PopulationNamesDatabase g_population_names_db;
 PopulationChatDatabase g_population_chat_db;
-// The shared template DB is constructed first so the three job DBs can be
+// The shared template DB is constructed first so the job DBs can be
 // wired to it via set_shared_source() before any load() call.
 PopulationEngineDatabase g_population_shared_db("population_gear_sets.yml", /*reject_jobs=*/true);
 PopulationEngineDatabase g_population_engine_db;                                  // db/population_engine.yml
 PopulationEngineDatabase g_population_pvp_db("population_pvp.yml", /*reject_jobs=*/false, /*auto_arena_pool=*/true);                // db/population_pvp.yml
 PopulationEngineDatabase g_population_vendor_pop_db("population_vendor_pop.yml");  // db/population_vendor_pop.yml
+PopulationEngineDatabase g_population_battleground_db("population_battleground.yml");
+PopulationEngineDatabase g_population_kvm_db("population_kvm.yml");
 PopulationSkillDatabase g_population_skill_db;
 PopulationSpawnDatabase g_population_spawn_db;
 PopulationVendorDatabase g_population_vendor_db;
@@ -333,6 +335,8 @@ struct PopulationDbWiring {
 		g_population_engine_db.set_shared_source(&g_population_shared_db);
 		g_population_pvp_db.set_shared_source(&g_population_shared_db);
 		g_population_vendor_pop_db.set_shared_source(&g_population_shared_db);
+		g_population_battleground_db.set_shared_source(&g_population_shared_db);
+		g_population_kvm_db.set_shared_source(&g_population_shared_db);
 	}
 };
 PopulationDbWiring g_population_db_wiring;
@@ -359,6 +363,16 @@ PopulationEngineDatabase& population_pvp_db()
 	return g_population_pvp_db;
 }
 
+PopulationEngineDatabase& population_battleground_db()
+{
+	return g_population_battleground_db;
+}
+
+PopulationEngineDatabase& population_kvm_db()
+{
+	return g_population_kvm_db;
+}
+
 PopulationEngineDatabase& population_vendor_pop_db()
 {
 	return g_population_vendor_pop_db;
@@ -374,6 +388,8 @@ PopulationEngineDatabase& population_engine_db_for(PopulationDbSource src)
 	switch (src) {
 		case PopulationDbSource::Pvp:    return g_population_pvp_db;
 		case PopulationDbSource::Vendor: return g_population_vendor_pop_db;
+		case PopulationDbSource::Battleground: return g_population_battleground_db;
+		case PopulationDbSource::LowerKvm: return g_population_kvm_db;
 		case PopulationDbSource::Main:
 		default:                         return g_population_engine_db;
 	}

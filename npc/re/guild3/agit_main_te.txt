@@ -116,6 +116,7 @@ OnAgitStart3:
 		maprespawnguildid .@map$, getcastledata(.@map$,CD_GUILD_ID),2;// warp all non-guild members
 		gvgon3 .@map$;
 		donpcevent strnpcinfo(0)+"::OnEmpSpawn";
+		woe_population_start .@map$;
 		callsub S_Message,"OnCommandOn";
 	}
 	end;
@@ -124,6 +125,7 @@ OnAgitEnd3:
 	.@map$ = strnpcinfo(4);
 	if (.@map$ == "") end;
 	gvgoff3 .@map$;
+	woe_population_stop .@map$;
 	if (getcastledata(.@map$,CD_GUILD_ID))
 		killmonster .@map$, strnpcinfo(0) +"::OnAgitBreak";
 	callsub S_Message,"OnReset";
@@ -144,6 +146,7 @@ OnAgitBreak:
 	else
 		setcastledata .@map$, CD_CURRENT_DEFENSE,.@defense;
 	setcastledata .@map$,CD_GUILD_ID,.@guild_id;
+	woe_population_stop .@map$;
 
 	// Reset Invest information and refresh castle data
 	for ( .@i = CD_INVESTED_ECONOMY; .@i < CD_ENABLED_GUARDIAN00; .@i++ )

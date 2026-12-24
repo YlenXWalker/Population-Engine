@@ -8,15 +8,20 @@
 #include "population_engine.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cinttypes>
+#include <climits>
 #include <cstdio>
 #include <cstring>
-#include <set>
+#include <ctime>
+#include <memory>
 #include <mutex>
+#include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -32,7 +37,11 @@
 #include <common/utils.hpp>
 
 #include "battle.hpp"
+#include "battleground.hpp"
 #include "clif.hpp"
+#include "guild.hpp"
+#include "instance.hpp"
+#include "intif.hpp"
 #include "itemdb.hpp"
 #include "log.hpp"
 #include "map.hpp"
@@ -52,8 +61,15 @@
 #include "status.hpp"
 #include "unit.hpp"
 #include "vending.hpp"
+#include "world_event.hpp"
 
 std::vector<map_session_data *> g_population_engine_pcs;
+
+static TIMER_FUNC(population_siege_tick);
+static void population_siege_shutdown();
+static TIMER_FUNC(population_engine_event_timer);
+static void population_event_shutdown();
+static int32 g_population_event_timer = INVALID_TIMER;
 
 // ----------------------------------------------------------------------
 // Dynamic vendor stock cache.
@@ -91,8 +107,12 @@ void population_engine_vendor_job_pool_clear() {
 static std::unordered_map<int32, t_tick> g_pop_chat_next_tick; ///< Per-shell next chat eligibility tick.
 static int32 g_pop_chat_timer = INVALID_TIMER;
 static int32 g_population_combat_global_timer = INVALID_TIMER;
+static t_tick g_next_population_cleanup_tick = 0;
 static int32 g_population_companion_timer = INVALID_TIMER;
 static std::unordered_set<int32> g_population_companions;
+static std::unordered_set<uint32_t> g_population_companion_pending;
+static bool population_companion_owner_ready(const map_session_data& owner);
+static map_session_data* population_arena_formation_player(const map_session_data& shell);
 static size_t g_chat_cursor = 0;    ///< Round-robin index for batched chat replies.
 // Last count written to cp_population_stats; UINT32_MAX = never written.
 static uint32_t g_last_db_written_count = UINT32_MAX;
@@ -119,6 +139,10 @@ static void population_engine_shell_index_mark_dirty()
 	g_population_shell_count_index.dirty = true;
 }
 
+bool population_engine_is_transient( const map_session_data& sd ) {
+	return IS_POPULATION_ENGINE_ACCOUNT_ID( sd.status.account_id );
+}
+
 bool population_engine_complete_shell_warp(map_session_data* sd)
 {
 	// Initial spawn calls pc_setpos before map_addiddb; its placement phase owns
@@ -139,6 +163,9 @@ bool population_engine_complete_shell_warp(map_session_data* sd)
 	sd->state.warping = 0;
 	sd->state.rewarp = 0;
 	sd->state.debug_remove_map = 0;
+	// A warp inside a walk callback has already consumed its timer, so
+	// unit_remove_map may have left that callback's remaining path intact.
+	sd->ud.walkpath = {};
 	if (mapdata->users++ == 0 && battle_config.dynamic_mobs)
 		map_spawnmobs(sd->m);
 	if (!pc_isinvisible(sd))
@@ -438,7 +465,7 @@ TIMER_FUNC(population_engine_chat_timer) {
 		const size_t idx = (g_chat_cursor + i) % n;
 		++iterated;
 		map_session_data* raw_sd = g_population_engine_pcs[idx];
-		if (raw_sd == nullptr || !raw_sd->state.active)
+		if (raw_sd == nullptr || !raw_sd->state.active || raw_sd->pop.bg_fighter || raw_sd->pop.siege_fighter)
 			continue;
 		if (raw_sd->prev == nullptr)
 			continue;
@@ -569,13 +596,37 @@ static std::atomic<uint32_t> g_next_population_engine_index(1);
 
 // Forward declarations.
 static void population_engine_start_shell_vendor(map_session_data* sd, const PopulationEngine* pop_cfg);
+static bool population_engine_adjust_portal_spawn(int16 m, int& x, int& y)
+{
+	if (!npc_check_areanpc(1, m, x, y, 0))
+		return true;
+
+	// Shells reuse the spawn cell for respawns and map-drift recovery.
+	// Keep those independent warps off the portal's OnTouch area.
+	for (int radius = 1; radius <= 4; ++radius) {
+		for (int sy = y - radius; sy <= y + radius; ++sy) {
+			for (int sx = x - radius; sx <= x + radius; ++sx) {
+				if (std::max(std::abs(sx - x), std::abs(sy - y)) != radius)
+					continue;
+				if (!map_getcell(m, sx, sy, CELL_CHKPASS) || npc_check_areanpc(1, m, sx, sy, 0))
+					continue;
+				x = sx;
+				y = sy;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, int y, uint32_t index,
 	uint16_t job_id, char sex, uint8_t hair_style, uint16_t hair_color,
 	uint16_t weapon, uint16_t shield, uint16_t head_top, uint16_t head_mid,
 	uint16_t head_bottom, uint32_t option, uint16_t cloth_color, uint16_t garment,
 	struct script_code* init_script, bool skip_arrow, const PopulationEngine* pop_cfg,
 	uint8_t map_category = 0,
-	PopulationDbSource db_source = PopulationDbSource::Main);
+	PopulationDbSource db_source = PopulationDbSource::Main, const char* companion_name = nullptr,
+	bool bg_fighter = false);
 static std::string generate_bot_name(uint32_t index);
 static std::string generate_population_pc_name(uint32_t index, const PopulationEngine* cfg);
 static int16_t get_random_job_id();
@@ -701,11 +752,22 @@ void population_engine_shell_release(map_session_data* sd)
 	if (!sd)
 		return;
 
+	if (sd->pop.siege_fighter) {
+		// Registry membership and grid attachment are separate. Detach before
+		// logout callbacks can remove the ID, and prevent any of them from
+		// synchronously reattaching a retiring shell through pc_setpos.
+		sd->pop.siege_retiring = true;
+		if (sd->prev)
+			unit_remove_map_pc(sd, CLR_OUTSIGHT);
+	}
+
 	// Phase 1: Map-level teardown — only if the shell is still registered on the map.
 	// A kill cascade (e.g. Asura Strike against a mortal shell) or an external map_quit
 	// (@kickall, handle_shutdown, etc.) may have already removed the shell from id_db
 	// via map_deliddb.  In that case skip map-level work but still proceed to Phase 2:
 	// fake PCs never reach chrif_auth_delete, so aFree and regs cleanup only happen here.
+	if (sd->bg_id && sd->pop.bg_fighter)
+		bg_team_leave(sd, false, false);
 	population_engine_shell_index_mark_dirty();
 	const bool on_map = (map_id2bl(sd->id) == sd);
 
@@ -773,23 +835,41 @@ void population_engine_shell_release(map_session_data* sd)
 /// Caller must call population_engine_shell_release on each returned pointer.
 std::vector<map_session_data*> population_engine_collect_stale_shells()
 {
+	PE_PERF_SCOPE( "cleanup.stale" );
 	std::vector<map_session_data*> stale;
-	auto it = g_population_engine_pcs.begin();
-	while (it != g_population_engine_pcs.end()) {
-		map_session_data* sd = *it;
-		if (!sd || !population_engine_is_population_pc(sd->id) || !population_engine_combat_shell_ac_ok(sd)) {
+	const auto end =
+		std::remove_if( g_population_engine_pcs.begin(), g_population_engine_pcs.end(), [&]( map_session_data* sd ) {
+			// combat_shell_ac_ok verifies registry identity once. The explicit
+			// type/account checks replace the duplicate registry lookup.
+			if( sd && sd->type == BL_PC && IS_POPULATION_ENGINE_ACCOUNT_ID( sd->status.account_id ) &&
+				( population_engine_combat_shell_ac_ok( sd ) ||
+				  ( sd->pop.respawn_timer != INVALID_TIMER && pc_isdead(sd) && map_id2sd(sd->id) == sd ) ) )
+				return false;
 			stale.push_back(sd);
-			it = g_population_engine_pcs.erase(it);
-			population_engine_shell_index_mark_dirty();
 			if (g_population_engine_count.load() > 0)
 				g_population_engine_count--;
 			if (g_population_engine_stats.active_units > 0)
 				g_population_engine_stats.active_units--;
-		} else {
-			++it;
-		}
+			return true;
+		} );
+	if( end != g_population_engine_pcs.end() ) {
+		g_population_engine_pcs.erase( end, g_population_engine_pcs.end() );
+		population_engine_shell_index_mark_dirty();
 	}
 	return stale;
+}
+
+void population_engine_cleanup_stale_shells( t_tick tick )
+{
+	if( DIFF_TICK( tick, g_next_population_cleanup_tick ) < 0 )
+		return;
+	const int32 combat_interval = std::max( 10, battle_config.population_engine_shell_timer_ms );
+	const int32 wander_interval = battle_config.population_engine_wander_enable
+									  ? std::max( 200, battle_config.population_engine_wander_tick_ms )
+									  : combat_interval;
+	g_next_population_cleanup_tick = tick + std::min( combat_interval, wander_interval );
+	for( auto* shell : population_engine_collect_stale_shells() )
+		population_engine_shell_release( shell );
 }
 
 void population_engine_stats_record_walk_failure()
@@ -1078,6 +1158,23 @@ static size_t autosummon_fill_map(int16_t map_id, size_t want, uint16_t job_hint
 	return spawned;
 }
 
+#ifdef INTEGRATION_TEST
+size_t population_engine_test_spawn( int16 map_id, size_t count, int x, int y )
+{
+	if( count > 5000 )
+		return 0;
+	PopulationDbSource source = PopulationDbSource::Main;
+	auto original = population_engine_find_any( JOB_NOVICE, &source );
+	if( !original )
+		return 0;
+	auto profile = std::make_shared<PopulationEngine>( *original );
+	profile->flags &= ~PSF::Mortal;
+	profile->behavior = profile->town_behavior = PopulationBehavior::None;
+	profile->field_behavior = profile->dungeon_behavior = PopulationBehavior::None;
+	return autosummon_fill_map( map_id, count, JOB_NOVICE, nullptr, 1, true, profile, x, y );
+}
+#endif
+
 /// Autosummon timer: fills maps to their YAML-configured population targets.
 ///
 /// Each spawn profile declares per-category map lists and population targets.
@@ -1176,6 +1273,12 @@ TIMER_FUNC(population_engine_autosummon_timer)
 	const int32 batch_cfg = battle_config.population_engine_autosummon_batch_size;
 	size_t tick_budget = (batch_cfg > 0) ? static_cast<size_t>(batch_cfg) : 0;
 	size_t* pbudget = (batch_cfg > 0) ? &tick_budget : nullptr;
+	const t_tick slice_start = gettick_nocache();
+	constexpr t_tick AUTOSUMMON_SLICE_BUDGET_MS = 50;
+	auto budget_exhausted = [&]() -> bool {
+		return (pbudget != nullptr && *pbudget == 0) ||
+			DIFF_TICK(gettick_nocache(), slice_start) >= AUTOSUMMON_SLICE_BUDGET_MS;
+	};
 
 	for (auto it = population_spawn_db().begin();
 		 it != population_spawn_db().end(); ++it)
@@ -1207,7 +1310,7 @@ TIMER_FUNC(population_engine_autosummon_timer)
 			const size_t base  = pop / count;
 			const size_t extra = pop % count;
 			for (size_t i = 0; i < count; ++i) {
-				if (pbudget != nullptr && *pbudget == 0) return true;
+				if (budget_exhausted()) return true;
 				size_t target = base + (i < extra ? 1u : 0u);
 				if (max_per_map > 0 && target > static_cast<size_t>(max_per_map))
 					target = static_cast<size_t>(max_per_map);
@@ -1221,7 +1324,7 @@ TIMER_FUNC(population_engine_autosummon_timer)
 				if (existing_on_map >= target) continue;
 				const size_t deficit = target - existing_on_map;
 				for (size_t s = 0; s < deficit; ++s) {
-					if (pbudget != nullptr && *pbudget == 0) return true;
+					if (budget_exhausted()) return true;
 					if (g_population_engine_count.load() >= max_global) return true;
 					const uint16_t pick = profile_jobs[rnd() % profile_jobs.size()];
 					autosummon_fill_map(mid, 1, pick, pbudget, category, /*bypass_existing_check=*/true);
@@ -1243,7 +1346,7 @@ TIMER_FUNC(population_engine_autosummon_timer)
 		const auto jobs = population_engine_db().jobs_with_profile(entry.profile_name);
 		if (jobs.empty()) continue;
 		for (size_t i = 0; i < entry.posts.size(); ++i) {
-			if ((pbudget && !*pbudget) || g_population_engine_count.load() >= max_global) break;
+			if (budget_exhausted() || g_population_engine_count.load() >= max_global) break;
 			const auto& post = entry.posts[i];
 			const std::string key = entry.profile_name + "@" + std::to_string(i);
 			if (std::any_of(g_population_engine_pcs.begin(), g_population_engine_pcs.end(), [&](auto* bot) {
@@ -1261,6 +1364,7 @@ TIMER_FUNC(population_engine_autosummon_timer)
 				population_engine_combat_start_session(bot, PopulationCombatStartMode::AutoCombat, -1, SCSTART_NOAVOID);
 			}
 		}
+		if (budget_exhausted() || g_population_engine_count.load() >= max_global) break;
 	}
 
 	// Fill by vendor identity. Repeated job classes are independent profiles.
@@ -1269,10 +1373,11 @@ TIMER_FUNC(population_engine_autosummon_timer)
 	const auto& profiles = population_vendor_pop_db().shell_profiles();
 	std::unordered_set<std::string> excluded;
 	for (size_t pass = 0; pass < max_global; ++pass) {
+		if (budget_exhausted() || g_population_engine_count.load() >= max_global) break;
 		std::shared_ptr<PopulationEngine> selected;
 		int16 selected_map = -1;
 		population_engine_select_vendor_spawn(profiles, excluded, selected, selected_map);
-		if (!selected || (pbudget && *pbudget == 0) || g_population_engine_count.load() >= max_global) break;
+		if (!selected) break;
 		if (!autosummon_fill_map(selected_map, 1, selected->job_id, pbudget, 1, true, selected))
 			excluded.insert(selected->vendor_key + "@" + map_mapid2mapname(selected_map));
 	}
@@ -1298,15 +1403,25 @@ static int32 pop_combat_tick_bot_in_range(block_list *bl, va_list ap)
 	if (sd == nullptr)
 		return 0;
 	// Only bot PCs; skip real players.
-	if (!population_engine_is_population_pc(sd->id))
+	if (!IS_POPULATION_ENGINE_ACCOUNT_ID(sd->status.account_id))
 		return 0;
 	if (!sd->state.active || sd->prev == nullptr)
 		return 0;
 	if (!sd->state.population_combat)
 		return 0;
+	if (sd->pop.event_run || sd->pop.bg_fighter || sd->pop.siege_fighter)
+		return 0;
+	if (sd->pop.companion_owner) {
+		const auto* owner = map_charid2sd(sd->pop.companion_owner);
+		if (!owner || owner->m != sd->m || !population_companion_owner_ready(*owner))
+			return 0;
+	}
 	// Dedupe across multiple real-PC viewers.
 	if (!ctx->ticked.insert(sd->id).second)
 		return 0;
+	if( !population_engine_combat_shell_ac_ok( sd ) )
+		return 0;
+	sd->pop.last_combat_tick = gettick();
 	population_engine_combat_per_tick(sd, true);
 	return 1;
 }
@@ -1318,7 +1433,7 @@ static int32 pop_combat_tick_per_real_pc(map_session_data *sd, va_list ap)
 	if (sd == nullptr)
 		return 0;
 	// Skip bots — only real players drive AI (mob_ai_hard pattern).
-	if (population_engine_is_population_pc(sd->id))
+	if (IS_POPULATION_ENGINE_ACCOUNT_ID(sd->status.account_id))
 		return 0;
 	if (!sd->state.active || sd->prev == nullptr)
 		return 0;
@@ -1334,11 +1449,7 @@ static int32 pop_combat_tick_per_real_pc(map_session_data *sd, va_list ap)
 TIMER_FUNC(population_engine_global_combat_timer)
 {
 	PE_PERF_SCOPE("timer.combat");
-	{
-		auto stale = population_engine_collect_stale_shells();
-		for (auto *s : stale)
-			population_engine_shell_release(s);
-	}
+	population_engine_cleanup_stale_shells( tick );
 
 	if (g_population_engine_pcs.empty())
 		return 0;
@@ -1352,9 +1463,12 @@ TIMER_FUNC(population_engine_global_combat_timer)
 	for (auto* bot : g_population_engine_pcs) {
 		if (!bot || !bot->pop.arena_team || !bot->pop.arena_owner || !bot->prev ||
 			!bot->state.active || !bot->state.population_combat || ctx.ticked.count(bot->id)) continue;
-		auto* owner = map_charid2sd(bot->pop.arena_owner);
+		if( !population_engine_combat_shell_ac_ok( bot ) )
+			continue;
+		auto* owner = population_arena_formation_player(*bot);
 		if (owner && owner->m == bot->m && owner->prev && owner->state.active && !owner->state.warping) {
 			ctx.ticked.insert(bot->id);
+			bot->pop.last_combat_tick = tick;
 			population_engine_combat_per_tick(bot, true);
 		}
 	}
@@ -1371,9 +1485,11 @@ TIMER_FUNC(population_engine_respawn_shell_timer)
 		ShowDebug("PopEngine respawn: timer fired but shell %d not found (already released?).\n", id);
 		return 0;
 	}
+	if (sd->pop.respawn_timer != tid)
+		return 0;
 	sd->pop.respawn_timer = INVALID_TIMER;
-	if (sd->pop.arena_team || sd->pop.arena_eliminated)
-		return 0; // Old/pending population timers must never revive arena fighters.
+	if (sd->pop.arena_team || sd->pop.event_run || sd->pop.arena_eliminated)
+		return 0; // Pending timers must never revive single-life fighters.
 	if (!g_population_engine_running) {
 		ShowDebug("PopEngine respawn: engine stopped; skipping revive for shell %u.\n", sd->id);
 		return 0;
@@ -1383,7 +1499,7 @@ TIMER_FUNC(population_engine_respawn_shell_timer)
 
 	const int16_t spawn_map = sd->pop.spawn_map_id;
 	struct map_data *mapdata = (spawn_map >= 0) ? map_getmapdata(spawn_map) : nullptr;
-	if (mapdata == nullptr) {
+	if (!mapdata || !mapdata->cell) {
 		ShowWarning("Population engine: respawn map invalid for shell %u (%s); despawning.\n", sd->id, sd->status.name);
 		unit_remove_map(sd, CLR_OUTSIGHT);
 		return 0;
@@ -1394,14 +1510,40 @@ TIMER_FUNC(population_engine_respawn_shell_timer)
 	// with residual SCs / locked target / canact_tick from the moment of death.
 	int16 sx = sd->pop.spawn_x;
 	int16 sy = sd->pop.spawn_y;
-	if (sx <= 0 || sy <= 0 || map_getcell(spawn_map, sx, sy, CELL_CHKNOPASS))
-		map_search_freecell(nullptr, spawn_map, &sx, &sy, 4, 4, 1);
+	const auto behavior = static_cast<PopulationBehavior>(sd->pop.behavior);
+	const bool relocate = !mapdata->getMapFlag(MF_TOWN) && !mapdata_flag_vs2(mapdata) &&
+		behavior != PopulationBehavior::Vendor && behavior != PopulationBehavior::Hangout;
+	if (relocate || sx <= 0 || sy <= 0 || !map_getcell(spawn_map, sx, sy, CELL_CHKPASS) ||
+		npc_check_areanpc(1, spawn_map, sx, sy, 0)) {
+		bool found = false;
+		for (int attempt = 0; attempt < 8 && !found; ++attempt) {
+			sx = sd->pop.spawn_x;
+			sy = sd->pop.spawn_y;
+			const int16 radius = attempt < 4 ? 8 : 24;
+			found = map_search_freecell(nullptr, spawn_map, &sx, &sy, radius, radius, 1) &&
+				(spawn_map != sd->m || sx != sd->x || sy != sd->y) &&
+				!npc_check_areanpc(1, spawn_map, sx, sy, 0);
+		}
+		if (!found) {
+			sd->pop.respawn_timer = add_timer(tick + 1000, population_engine_respawn_shell_timer, sd->id, 0);
+			return 0;
+		}
+	}
 
 	unit_remove_map(sd, CLR_RESPAWN);
-	pc_setpos(sd, mapdata->index, sx, sy, CLR_OUTSIGHT);
+	if (pc_setpos(sd, mapdata->index, sx, sy, CLR_OUTSIGHT) != SETPOS_OK || sd->m != spawn_map || !sd->prev) {
+		sd->pop.respawn_timer = add_timer(tick + 1000, population_engine_respawn_shell_timer, sd->id, 0);
+		return 0;
+	}
 	population_engine_shell_index_mark_dirty();
-	status_revive(sd, 100, 100);
+	// Calculate the new maxima first, then synchronize both copies of the restored resources.
 	status_calc_pc(sd, SCO_FORCE);
+	if (pc_isdead(sd))
+		sd->battle_status.hp = 0;
+	status_revive(sd, 100, 100, 100);
+	sd->status.hp = sd->battle_status.hp = sd->battle_status.max_hp;
+	sd->status.sp = sd->battle_status.sp = sd->battle_status.max_sp;
+	sd->status.ap = sd->battle_status.ap = sd->battle_status.max_ap;
 	sd->ud.canmove_tick = 0;
 	sd->ud.canact_tick  = 0;
 	sd->pop.target_id          = 0;
@@ -1451,9 +1593,9 @@ TIMER_FUNC(population_engine_respawn_shell_timer)
 
 void population_engine_on_shell_death(map_session_data *sd)
 {
-	if (!sd)
+	if (!sd || sd->pop.siege_fighter)
 		return;
-	if (sd->pop.arena_team) {
+	if (sd->pop.arena_team || sd->pop.event_run) {
 		sd->pop.arena_eliminated = true;
 		if (sd->pop.respawn_timer != INVALID_TIMER) {
 			const TimerData* td = get_timer(sd->pop.respawn_timer);
@@ -1488,7 +1630,7 @@ void population_engine_on_shell_death(map_session_data *sd)
 
 void population_engine_on_shell_kills_player(map_session_data *killer_sd, map_session_data *victim_sd)
 {
-	if (!killer_sd || !victim_sd)
+	if (!killer_sd || !victim_sd || killer_sd->pop.bg_fighter || killer_sd->pop.siege_fighter)
 		return;
 	if (!battle_config.population_engine_chat_enable)
 		return;
@@ -1527,6 +1669,32 @@ void population_engine_on_shell_kills_player(map_session_data *killer_sd, map_se
 	g_pop_chat_next_tick[killer_sd->id] = now + static_cast<t_tick>(cd > 0 ? cd : 5000);
 }
 
+void population_engine_match_death_chat(map_session_data& shell, const map_session_data& opponent, bool won)
+{
+	const t_tick now = gettick();
+	if ((!shell.pop.bg_fighter && !shell.pop.siege_fighter) || !battle_config.population_engine_chat_enable ||
+		now < shell.pop.match_chat_at)
+		return;
+	const char* category = shell.pop.siege_fighter ? (won ? "siege_kill" : "siege_death") : (won ? "bg_kill" : "bg_death");
+	const auto* pool = population_chat_db().lines_for_category(category);
+	if (!pool || pool->empty())
+		return;
+
+	std::string line = (*pool)[rnd() % pool->size()];
+	const std::string marker = "$opponent";
+	const auto pos = line.find(marker);
+	if (pos != std::string::npos)
+		line.replace(pos, marker.size(), opponent.status.name);
+	char message[CHAT_SIZE_MAX];
+	population_engine_format_chat_line(&shell, line.c_str(), message, sizeof(message));
+	if (population_engine_chat_line_blocked(message))
+		return;
+
+	population_engine_send_public_chat_as_pc(&shell, message);
+	++g_population_engine_stats.chat_lines_emitted;
+	shell.pop.match_chat_at = now + std::max(5000, battle_config.population_engine_chat_cooldown_ms);
+}
+
 
 static void population_engine_remove_managed_shell(map_session_data* bot) {
 	g_population_engine_pcs.erase(std::remove(g_population_engine_pcs.begin(), g_population_engine_pcs.end(), bot), g_population_engine_pcs.end());
@@ -1535,21 +1703,52 @@ static void population_engine_remove_managed_shell(map_session_data* bot) {
 	population_engine_shell_release(bot);
 }
 
+static constexpr int population_companion_slots = 4;
+static constexpr char population_companion_party_reg[] = "PopulationCompanionParty";
+static constexpr char population_companion_job_reg[] = "PopulationCompanionJob";
+static constexpr char population_companion_expiry_reg[] = "PopulationCompanionExpiry";
+static constexpr char population_companion_sex_reg[] = "PopulationCompanionSex";
+static constexpr char population_companion_name_reg[] = "PopulationCompanionName$";
+
+static int64 population_companion_reg(const char* name, int slot = 0) {
+	return reference_uid(add_str(name), slot);
+}
+
+static bool population_companion_versus(const map_session_data& owner) {
+	const auto* mapdata = map_getmapdata(owner.m);
+	return !mapdata || mapdata_flag_vs2(mapdata) || chrif_event_population_map(owner.m);
+}
+
+static bool population_companion_owner_ready(const map_session_data& owner) {
+	return owner.state.active && owner.prev && !owner.state.warping;
+}
+
+static bool population_engine_spawn_companion(map_session_data& owner, int slot, uint16_t job, int64 expiry,
+	const char* name, char sex, bool require_leader);
+
 TIMER_FUNC(population_engine_companion_timer) {
+	const int64 now = time(nullptr);
 	std::vector<map_session_data*> dismiss;
+	std::unordered_map<uint32_t, std::array<bool, population_companion_slots>> present;
 	for (int32 aid : g_population_companions) {
 		auto* bot = map_id2sd(aid);
 		if (!bot) continue;
 		auto* owner = map_charid2sd(bot->pop.companion_owner);
-		auto* md = owner ? map_getmapdata(owner->m) : nullptr;
-		if (!owner || !owner->status.party_id || bot->status.party_id != owner->status.party_id ||
-			!md || md->getMapFlag(MF_PVP) || map_flag_gvg2(owner->m) || md->getMapFlag(MF_BATTLEGROUND)) {
+		if (!owner || bot->pop.companion_expires_at <= now) {
 			dismiss.push_back(bot); continue;
 		}
 		// The real owner still needs its client ACK. Do not warp companions into
-		// a half-loaded destination or mistake this interval for a disconnect.
-		if (!owner->state.active || owner->state.warping || owner->prev == nullptr)
+		// a half-loaded destination or evaluate party changes mid-handoff.
+		if (!population_companion_owner_ready(*owner))
 			continue;
+		if (!owner->status.party_id || bot->status.party_id != owner->status.party_id) {
+			pc_setglobalreg(owner, population_companion_reg(population_companion_party_reg), 0);
+			dismiss.push_back(bot); continue;
+		}
+		if (population_companion_versus(*owner)) {
+			dismiss.push_back(bot); continue;
+		}
+		present[bot->pop.companion_owner][bot->pop.companion_slot] = true;
 		bot->pop.spawn_map_id = owner->m;
 		bot->pop.spawn_x = owner->x; bot->pop.spawn_y = owner->y;
 		if (pc_isdead(bot)) continue;
@@ -1566,7 +1765,58 @@ TIMER_FUNC(population_engine_companion_timer) {
 		}
 	}
 	for (auto* bot : dismiss) population_engine_remove_managed_shell(bot);
+
+	for (auto it = g_population_companion_pending.begin(); it != g_population_companion_pending.end();) {
+		auto* owner = map_charid2sd(*it);
+		if (!owner) {
+			it = g_population_companion_pending.erase(it);
+			continue;
+		}
+		if (!population_companion_owner_ready(*owner)) {
+			++it;
+			continue;
+		}
+		const auto party_key = population_companion_reg(population_companion_party_reg);
+		if (owner->status.party_id != pc_readglobalreg(owner, party_key)) {
+			pc_setglobalreg(owner, party_key, 0);
+			it = g_population_companion_pending.erase(it);
+			continue;
+		}
+		if (!owner->status.party_id || population_companion_versus(*owner)) {
+			it = g_population_companion_pending.erase(it);
+			continue;
+		}
+		bool retry = false;
+		for (int slot = 0; slot < population_companion_slots; ++slot) {
+			const int64 expiry = pc_readglobalreg(owner, population_companion_reg(population_companion_expiry_reg, slot));
+			if (expiry <= now || present[*it][slot])
+				continue;
+			const auto job = static_cast<uint16_t>(pc_readglobalreg(owner, population_companion_reg(population_companion_job_reg, slot)));
+			const auto* name = pc_readglobalreg_str(owner, population_companion_reg(population_companion_name_reg, slot));
+			const char sex = pc_readglobalreg(owner, population_companion_reg(population_companion_sex_reg, slot)) ? 'M' : 'F';
+			if (!population_engine_spawn_companion(*owner, slot, job, expiry, name, sex, false))
+				retry = true;
+		}
+		if (retry)
+			++it;
+		else
+			it = g_population_companion_pending.erase(it);
+	}
 	return 0;
+}
+
+void population_engine_companion_on_load(const map_session_data& owner) {
+	if (!population_engine_is_transient(owner) && owner.vars_ok &&
+		pc_readglobalreg(&owner, population_companion_reg(population_companion_party_reg)) > 0)
+		g_population_companion_pending.insert(owner.status.char_id);
+}
+
+void population_engine_companion_on_party_leave(map_session_data& owner, int32 party_id) {
+	if (!party_id || !owner.vars_ok || population_engine_is_transient(owner))
+		return;
+	const auto party_key = population_companion_reg(population_companion_party_reg);
+	if (pc_readglobalreg(&owner, party_key) == party_id)
+		pc_setglobalreg(&owner, party_key, 0);
 }
 
 void population_engine_restore_party(struct party* incoming) {
@@ -1592,7 +1842,8 @@ void population_engine_restore_party(struct party* incoming) {
 	}
 }
 
-static map_session_data* population_engine_spawn_near(map_session_data* owner, uint16_t job_id, bool hangout) {
+static map_session_data* population_engine_spawn_near(map_session_data* owner, uint16_t job_id, bool hangout,
+	const char* companion_name = nullptr, char companion_sex = '\0') {
 	if (!owner || !g_population_engine_running || !pcdb_checkid(job_id) ||
 		g_population_engine_count.load() >= static_cast<size_t>(battle_config.population_engine_max_count)) return nullptr;
 	auto cfg = population_engine_db().find(job_id);
@@ -1604,10 +1855,11 @@ static map_session_data* population_engine_spawn_near(map_session_data* owner, u
 	if (!map_search_freecell(owner, owner->m, &x, &y, 3, 3, 0)) return nullptr;
 	uint32 index = population_engine_allocate_index();
 	if (!index) return nullptr;
-	auto* bot = population_engine_spawn_shell(owner->m, x, y, index, job_id, population_engine_choose_shell_sex(job_id, cfg.get()),
+	const char sex = companion_sex ? companion_sex : population_engine_choose_shell_sex(job_id, cfg.get());
+	auto* bot = population_engine_spawn_shell(owner->m, x, y, index, job_id, sex,
 		0, 0, pick(cfg->weapon_pool), pick(cfg->shield_pool), pick(cfg->head_top_pool),
 		pick(cfg->head_mid_pool), pick(cfg->head_bottom_pool), 0, 0, pick(cfg->garment_pool),
-		cfg->script, cfg->skip_arrow, cfg.get(), 0, source);
+		cfg->script, cfg->skip_arrow, cfg.get(), 0, source, companion_name);
 	if (!bot) return nullptr;
 	bot->pop.profile_config = cfg;
 	bot->pop.behavior = bot->pop.behavior_base = static_cast<uint8>(hangout ? PopulationBehavior::Hangout : PopulationBehavior::Combat);
@@ -1619,31 +1871,84 @@ static map_session_data* population_engine_spawn_near(map_session_data* owner, u
 	return bot;
 }
 
-int population_engine_companion_recruit(map_session_data* owner, uint16_t job_id) {
-	if (!owner || !owner->status.party_id || map_getmapflag(owner->m, MF_PVP) || map_flag_gvg2(owner->m) || map_getmapflag(owner->m, MF_BATTLEGROUND)) return 0;
-	size_t count = 0;
-	for (auto* bot : g_population_engine_pcs) if (bot && bot->pop.companion_owner == owner->status.char_id) ++count;
-	if (count >= 4) return 0;
-	auto* bot = population_engine_spawn_near(owner, job_id, false);
-	if (!bot) return 0;
-	bot->status.party_id = 0;
-	if (!party_add_population_member(*owner, *bot)) { population_engine_remove_managed_shell(bot); return 0; }
-	bot->pop.companion_owner = owner->status.char_id;
+static bool population_engine_spawn_companion(map_session_data& owner, int slot, uint16_t job, int64 expiry,
+	const char* name, char sex, bool require_leader) {
+	const auto* party = party_search(owner.status.party_id);
+	const int member = party ? party_getmemberid(party, &owner) : -1;
+	if (member < 0 || (require_leader && !party->party.member[member].leader) ||
+		std::none_of(std::begin(party->party.member), std::end(party->party.member), [](const auto& m) { return !m.account_id; }))
+		return false;
+	auto* bot = population_engine_spawn_near(&owner, job, false, name, sex);
+	if (!bot)
+		return false;
+	if (!party_add_population_member(owner, *bot, require_leader)) {
+		population_engine_remove_managed_shell(bot);
+		return false;
+	}
+	bot->pop.companion_owner = owner.status.char_id;
+	bot->pop.companion_slot = static_cast<uint8_t>(slot);
+	bot->pop.companion_expires_at = expiry;
 	population_engine_path_erase_for_pc(bot->id);
 	g_population_companions.insert(bot->id);
-	return 1;
+	if (require_leader) {
+		pc_setglobalreg(&owner, population_companion_reg(population_companion_party_reg), owner.status.party_id);
+		pc_setglobalreg(&owner, population_companion_reg(population_companion_job_reg, slot), job);
+		pc_setglobalreg(&owner, population_companion_reg(population_companion_expiry_reg, slot), expiry);
+		pc_setglobalreg(&owner, population_companion_reg(population_companion_sex_reg, slot), bot->status.sex == SEX_MALE);
+		pc_setglobalreg_str(&owner, population_companion_reg(population_companion_name_reg, slot), bot->status.name);
+	}
+	return true;
+}
+
+int population_engine_companion_recruit(map_session_data* owner, uint16_t job_id) {
+	if (!owner || population_engine_is_transient(*owner) || !owner->vars_ok ||
+		!owner->status.party_id || population_companion_versus(*owner))
+		return 0;
+	const int64 now = time(nullptr);
+	const auto party_key = population_companion_reg(population_companion_party_reg);
+	if (pc_readglobalreg(owner, party_key) != owner->status.party_id)
+		population_engine_companion_dismiss(owner);
+	for (int slot = 0; slot < population_companion_slots; ++slot) {
+		const auto expiry_key = population_companion_reg(population_companion_expiry_reg, slot);
+		if (pc_readglobalreg(owner, expiry_key) > now)
+			continue;
+		return population_engine_spawn_companion(*owner, slot, job_id,
+			now + battle_config.population_engine_companion_duration_seconds, nullptr, '\0', true) ? 1 : 0;
+	}
+	return 0;
 }
 
 int population_engine_companion_dismiss(map_session_data* owner) {
 	if (!owner) return 0;
+	const int count = population_engine_companion_count(owner);
+	if (owner->vars_ok) {
+		pc_setglobalreg(owner, population_companion_reg(population_companion_party_reg), 0);
+		for (int slot = 0; slot < population_companion_slots; ++slot) {
+			pc_setglobalreg(owner, population_companion_reg(population_companion_expiry_reg, slot), 0);
+			pc_setglobalreg(owner, population_companion_reg(population_companion_job_reg, slot), 0);
+			pc_setglobalreg(owner, population_companion_reg(population_companion_sex_reg, slot), 0);
+			pc_setglobalreg_str(owner, population_companion_reg(population_companion_name_reg, slot), "");
+		}
+	}
+	g_population_companion_pending.erase(owner->status.char_id);
 	std::vector<map_session_data*> dismiss;
 	for (auto* bot : g_population_engine_pcs) if (bot && bot->pop.companion_owner == owner->status.char_id) dismiss.push_back(bot);
 	for (auto* bot : dismiss) population_engine_remove_managed_shell(bot);
-	return static_cast<int>(dismiss.size());
+	return std::max(count, static_cast<int>(dismiss.size()));
 }
 
 int population_engine_companion_count(const map_session_data* owner) {
 	if (!owner) return 0;
+	if (owner->vars_ok && owner->status.party_id &&
+		pc_readglobalreg(owner, population_companion_reg(population_companion_party_reg)) == owner->status.party_id) {
+		const int64 now = time(nullptr);
+		int count = 0;
+		for (int slot = 0; slot < population_companion_slots; ++slot) {
+			if (pc_readglobalreg(owner, population_companion_reg(population_companion_expiry_reg, slot)) > now)
+				++count;
+		}
+		return count;
+	}
 	return static_cast<int>(std::count_if(g_population_engine_pcs.begin(), g_population_engine_pcs.end(),
 		[owner](const auto* bot) { return bot && bot->pop.companion_owner == owner->status.char_id; }));
 }
@@ -1655,15 +1960,19 @@ int population_engine_hangout_spawn(map_session_data* owner, uint16_t job_id) {
 void do_init_population_engine() {
 	// Single-threaded engine: bot pathing uses unit_walktoxy / unit_walktobl.
 	add_timer_func_list(population_engine_companion_timer, "population_engine_companion_timer");
-	g_population_companion_timer = add_timer_interval(gettick() + 500, population_engine_companion_timer, 0, 0, 500);
+	g_population_companion_timer = add_timer_interval(gettick() + 250, population_engine_companion_timer, 0, 0, 250);
+	add_timer_func_list(population_engine_event_timer, "population_engine_event_timer");
+	g_population_event_timer = add_timer_interval(gettick() + 1000, population_engine_event_timer, 0, 0, 1000);
 	add_timer_func_list(population_engine_autosummon_timer, "population_engine_autosummon_timer");
 	add_timer_func_list(population_engine_chat_timer, "population_engine_chat_timer");
 	add_timer_func_list(population_engine_global_combat_timer, "population_engine_global_combat_timer");
 	add_timer_func_list(population_engine_respawn_shell_timer, "population_engine_respawn_shell_timer");
+	add_timer_func_list(population_siege_tick, "population_siege_tick");
 	population_engine_path_register_timer_funcs();
 }
 
 void do_init_population_engine_load_databases() {
+	g_next_population_cleanup_tick = 0;
 	// Requires job_db (do_init_pc) and item_db (do_init_itemdb) to be ready.
 	if (!population_names_db().load())
 		ShowWarning("Population engine: population_names.yml missing or invalid; name generation falls back to Bot_<index>.\n");
@@ -1671,7 +1980,7 @@ void do_init_population_engine_load_databases() {
 		ShowWarning("Population engine: population_chat.yml missing or invalid; chat disabled until fixed.\n");
 	if (!population_skill_db().load())
 		ShowWarning("Population engine: population_skill_db.yml missing or invalid; no per-job skill overrides loaded.\n");
-	// Shared templates DB MUST load before the three job DBs so GearSet/Profile
+	// Shared templates load before the job DBs so GearSet/Profile
 	// references in the job files can resolve via fallback lookup.
 	if (!population_shared_db().load())
 		ShowWarning("Population engine: population_gear_sets.yml missing or invalid; gear sets/profiles will fall back per-file.\n");
@@ -1679,6 +1988,10 @@ void do_init_population_engine_load_databases() {
 		ShowWarning("Population engine: equipment configuration file not found or has errors, using fallback equipment.\n");
 	if (!population_pvp_db().load())
 		ShowWarning("Population engine: population_pvp.yml missing or invalid; PvP arena will use main DB fallback.\n");
+	if (!population_battleground_db().load())
+		ShowWarning("Population engine: population_battleground.yml missing or invalid; Battlegrounds need a configured roster.\n");
+	if (!population_kvm_db().load())
+		ShowWarning("Population engine: population_kvm.yml missing or invalid; lower KVM brackets need a configured roster.\n");
 	if (!population_vendor_pop_db().load())
 		ShowWarning("Population engine: population_vendor_pop.yml missing or invalid; vendor shells will use main DB fallback.\n");
 	if (!population_spawn_db().load())
@@ -1695,9 +2008,9 @@ void do_init_population_engine_load_databases() {
 		g_autosummon_timer = INVALID_TIMER;
 	}
 	{
-		constexpr int32 interval = 10000;
+		constexpr int32 interval = 1000;
 		// Fire immediately (100 ms) so bots are on the map as soon as the server is up,
-		// then top up every 10 s like mob spawns do.
+		// then top up in time-sliced 1 s ticks so startup population fill never stalls do_timer.
 		g_autosummon_timer = add_timer_interval(gettick() + 100, population_engine_autosummon_timer, 0, 0, interval);
 		if (g_autosummon_timer == INVALID_TIMER)
 			ShowError("Population engine: failed to register autosummon timer; shells will not spawn automatically.\n");
@@ -1755,6 +2068,17 @@ bool population_engine_reload_equipment(uint32_t *out_entry_count)
 	const bool pvp_ok  = population_pvp_db().reload();
 	if (!pvp_ok)
 		ShowWarning("Population engine: population_pvp.yml reload failed.\n");
+	const bool bg_ok = population_battleground_db().reload();
+	if (bg_ok)
+		ShowStatus("Population engine: population_battleground.yml reloaded (%zu jobs).\n",
+			population_battleground_db().size());
+	else
+		ShowWarning("Population engine: population_battleground.yml reload failed.\n");
+	const bool kvm_ok = population_kvm_db().reload();
+	if (kvm_ok)
+		ShowStatus("Population engine: population_kvm.yml reloaded (%zu jobs).\n", population_kvm_db().size());
+	else
+		ShowWarning("Population engine: population_kvm.yml reload failed.\n");
 	const bool vjob_ok = population_vendor_pop_db().reload();
 	if (!vjob_ok)
 		ShowWarning("Population engine: population_vendor_pop.yml reload failed.\n");
@@ -1790,7 +2114,8 @@ bool population_engine_reload_equipment(uint32_t *out_entry_count)
 
 	if (out_entry_count != nullptr)
 		*out_entry_count = static_cast<uint32_t>(population_engine_db().size()
-			+ population_pvp_db().size() + population_vendor_pop_db().size());
+			+ population_pvp_db().size() + population_vendor_pop_db().size() + population_battleground_db().size()
+			+ population_kvm_db().size());
 
 	if (ok)
 		ShowStatus("Population engine: equipment YAML reloaded (main=%u, pvp=%u, vendor=%u job profiles).\n",
@@ -1800,7 +2125,7 @@ bool population_engine_reload_equipment(uint32_t *out_entry_count)
 	else
 		ShowWarning("Population engine: equipment YAML reload failed (missing file or parse error).\n");
 
-	return ok;
+	return ok && bg_ok && kvm_ok;
 }
 
 // Spawn phases execute synchronously on the map thread. Preserve their call order.
@@ -2870,7 +3195,7 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 	uint16_t head_bottom, uint32_t option, uint16_t cloth_color, uint16_t garment,
 	struct script_code* init_script, bool skip_arrow, const PopulationEngine* pop_cfg,
 	uint8_t map_category,
-	PopulationDbSource db_source)
+	PopulationDbSource db_source, const char* companion_name, bool bg_fighter)
 {
 	PE_PERF_SCOPE("spawn_shell");
 
@@ -2880,6 +3205,11 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 	}
 	if (!map_getcell(map_id, x, y, CELL_CHKPASS)) {
 		ShowWarning("Population engine: Spawn position (%d,%d) on map %d is not walkable, skipping population shell %u\n",
+			x, y, map_id, index);
+		return nullptr;
+	}
+	if (!population_engine_adjust_portal_spawn(map_id, x, y)) {
+		ShowWarning("Population engine: No walkable cell outside the portal near (%d,%d) on map %d, skipping population shell %u\n",
 			x, y, map_id, index);
 		return nullptr;
 	}
@@ -2902,7 +3232,8 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 		}
 	}
 
-	std::string name = generate_population_pc_name(index, pop_cfg);
+	std::string name = companion_name && *companion_name && !map_nick2sd(companion_name, false)
+		? companion_name : generate_population_pc_name(index, pop_cfg);
 	const uint32_t account_id = POPULATION_ENGINE_ACCOUNT_ID_BASE + index;
 	const uint32_t char_id    = POPULATION_ENGINE_CHAR_ID_BASE    + index;
 
@@ -2915,6 +3246,7 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 
 	const t_tick tick = gettick();
 	pc_setnewpc(sd, account_id, char_id, 0, tick, (sex == 'M' ? SEX_MALE : SEX_FEMALE), 0);
+	sd->pop.bg_fighter = bg_fighter;
 
 	sd->group_id = 0;
 	pc_group_pc_load(sd);
@@ -2967,8 +3299,13 @@ static map_session_data* population_engine_spawn_shell(int16_t map_id, int x, in
 	sd->status.option     = option;
 
 	population_engine_initialize_shell_stats(sd, pop_cfg);
+	if (bg_fighter) {
+		sd->status.base_level = std::min<uint32>(sd->status.base_level, pc_maxbaselv(sd));
+		sd->status.job_level = std::min<uint32>(sd->status.job_level, pc_maxjoblv(sd));
+	}
 
-	const char* mapname = map_mapid2mapname(map_id);
+	const auto* mapdata = map_getmapdata(map_id);
+	const char* mapname = mapdata ? mapdata->name : nullptr;
 	if (!mapname || !mapname[0]) {
 		ShowError("Population engine: Invalid map name for map_id %d\n", map_id);
 		population_engine_destroy_failed_spawn(sd);
@@ -3765,6 +4102,9 @@ bool population_engine_start(const PopulationEngineConfig& config, PopulationEng
 }
 
 void population_engine_stop() {
+	population_siege_shutdown();
+	population_event_shutdown();
+	g_next_population_cleanup_tick = 0;
 	// Cancel all timers first so no stale timer fires after running=false is set
 	// or after a subsequent start() sets running=true again.
 	// Timer operations are main-thread-only and must not be done under the mutex.
@@ -3919,11 +4259,17 @@ void do_final_population_engine() {
 		delete_timer(g_population_companion_timer, population_engine_companion_timer);
 		g_population_companion_timer = INVALID_TIMER;
 	}
+	if (g_population_event_timer != INVALID_TIMER) {
+		delete_timer(g_population_event_timer, population_engine_event_timer);
+		g_population_event_timer = INVALID_TIMER;
+	}
 	// Stop first so shells are released while all DB shared_ptrs are still valid.
 	// Clearing the DBs before stop() would leave teardown code with null lookups.
 	population_engine_stop();
 	population_engine_db().clear();
 	population_pvp_db().clear();
+	population_battleground_db().clear();
+	population_kvm_db().clear();
 	population_vendor_pop_db().clear();
 	population_shared_db().clear();
 	population_chat_db().clear();
@@ -3936,9 +4282,368 @@ void do_final_population_engine() {
 // Arena PvP API
 // ============================================================
 
+namespace {
+constexpr int population_arena_max_size = 10;
+constexpr t_tick population_arena_load_timeout = 10000;
+constexpr t_tick population_arena_match_time = 600000;
+
+enum class ArenaPhase { Waiting, Loading, Fighting, Closing };
+
+struct PopulationArenaMember {
+	uint32 char_id;
+	point origin{};
+};
+
+struct PopulationArenaMatch {
+	uint32 leader;
+	int32 party_id;
+	std::vector<PopulationArenaMember> members;
+	std::vector<uint16_t> jobs;
+	std::vector<int32> opponents;
+	int16 map = -1;
+	uint32 entering = 0;
+	int32 timer = INVALID_TIMER;
+	t_tick deadline = 0;
+	ArenaPhase phase = ArenaPhase::Waiting;
+	const char* result = "The match was canceled.";
+
+	bool contains(uint32 char_id) const {
+		return std::any_of(members.begin(), members.end(), [char_id](const auto& member) {
+			return member.char_id == char_id;
+		});
+	}
+};
+
+std::unordered_map<int32, PopulationArenaMatch> population_arena_matches;
+
+PopulationArenaMatch* population_arena_match_on_map(int16 mid) {
+	if (population_arena_matches.empty() || mid < 0)
+		return nullptr;
+	const auto* mapdata = map_getmapdata(mid);
+	if (!mapdata || !mapdata->instance_id)
+		return nullptr;
+	const auto match = population_arena_matches.find(mapdata->instance_id);
+	return match != population_arena_matches.end() && match->second.map == mid ? &match->second : nullptr;
+}
+
+const char* population_arena_get_roster(const map_session_data& leader, int size,
+	std::vector<PopulationArenaMember>& members) {
+	if (size < 1 || size > population_arena_max_size)
+		return "Choose a team size from 1 to 10.";
+	if (population_engine_is_transient(leader))
+		return "Only players can register an arena team.";
+	if (leader.status.party_id == 0) {
+		if (size != 1)
+			return "Form a party with exactly the selected number of players.";
+		members.push_back({leader.status.char_id});
+		return "";
+	}
+
+	const auto* party = party_search(leader.status.party_id);
+	if (!party)
+		return "Your party is still loading. Try again.";
+	bool is_leader = false;
+	for (const auto& member : party->party.member) {
+		if (!member.char_id)
+			continue;
+		if (IS_POPULATION_ENGINE_ACCOUNT_ID(member.account_id))
+			return "All party members must dismiss their recruited companions.";
+		if (member.leader && member.char_id == leader.status.char_id)
+			is_leader = true;
+		members.push_back({member.char_id});
+	}
+	if (!is_leader)
+		return "The party leader must register the team.";
+	if (members.size() != size)
+		return "Your full party must have exactly the selected number of players.";
+	return "";
+}
+
+const char* population_arena_check_members(const map_session_data& leader,
+	const std::vector<PopulationArenaMember>& members, int32 own_instance = 0) {
+	const int16 origin = leader.m;
+	for (const auto& member : members) {
+		const auto* sd = map_charid2sd(member.char_id);
+		if (!sd || !sd->state.active || !sd->state.pc_loaded || !sd->prev || sd->state.warping || sd->m != origin)
+			return "Every party member must be online and on the same map as the Arena Manager.";
+		if (sd->status.party_id != leader.status.party_id)
+			return "The party roster is still updating. Try again.";
+		if (pc_isdead(sd) || sd->sc.cant.warp || sd->state.vending || sd->state.buyingstore ||
+			sd->bg_id || sd->bg_queue_id || sd->pop.event_member || map_getmapdata(origin)->instance_id)
+			return "Every party member must be alive and available to enter the arena.";
+		if (population_engine_companion_count(sd))
+			return "All party members must dismiss their recruited companions.";
+		for (const auto& entry : population_arena_matches) {
+			if (entry.first != own_instance && entry.second.contains(member.char_id))
+				return "A party member is already registered for an arena match.";
+		}
+	}
+	return "";
+}
+
+bool population_arena_roster_matches(const PopulationArenaMatch& match, const map_session_data& leader) {
+	if (leader.status.party_id != match.party_id)
+		return false;
+	std::vector<PopulationArenaMember> members;
+	return !*population_arena_get_roster(leader, static_cast<int>(match.members.size()), members) &&
+		std::all_of(members.begin(), members.end(), [&](const auto& member) { return match.contains(member.char_id); });
+}
+
+bool population_arena_player_alive(const map_session_data* sd, int16 mid) {
+	return sd && sd->m == mid && sd->state.active && sd->prev && !sd->state.warping &&
+		!sd->pop.arena_eliminated && !pc_isdead(sd);
+}
+
+void population_arena_set_flags(int16 mid) {
+	for (const auto flag : {MF_PVP_NOCALCRANK, MF_PVP, MF_NOPENALTY, MF_NOMEMO,
+		MF_NOTELEPORT, MF_NOWARPTO, MF_NOBRANCH, MF_NOVENDING, MF_NOBUYINGSTORE})
+		map_setmapflag(mid, flag, true);
+	u_mapflag_args save_point{};
+	map_setmapflag_sub(mid, MF_NOSAVE, true, &save_point);
+}
+
+bool population_arena_enter_players(PopulationArenaMatch& match, int32 instance_id) {
+	const auto room = instances.find(instance_id);
+	if (room == instances.end() || room->second->map.empty())
+		return false;
+	match.map = room->second->map.front().m;
+	const auto* mapdata = map_getmapdata(match.map);
+	int16 x = 0, y = 0;
+	if (!population_engine_arena_rally(mapdata->name, 2, x, y))
+		return false;
+
+	population_arena_set_flags(match.map);
+	match.phase = ArenaPhase::Loading;
+	for (auto& member : match.members) {
+		auto* sd = map_charid2sd(member.char_id);
+		if (!sd)
+			return false;
+		member.origin = {sd->mapindex, static_cast<uint16>(sd->x), static_cast<uint16>(sd->y)};
+		sd->pop.arena_eliminated = false;
+		match.entering = member.char_id;
+		const auto entered = pc_setpos(sd, mapdata->index, x, y, CLR_TELEPORT) == SETPOS_OK && sd->m == match.map;
+		match.entering = 0;
+		if (!entered)
+			return false;
+	}
+	return true;
+}
+
+bool population_arena_spawn_opponents(PopulationArenaMatch& match) {
+	// Opponents spawn on the clone. map_mapid2mapname resolves its client template.
+	const char* name = map_getmapdata(match.map)->name;
+	int16 x = 0, y = 0;
+	if (!population_engine_arena_rally(name, 1, x, y))
+		return false;
+	for (const auto job : match.jobs) {
+		if (population_engine_arena_start(name, 1, x, y, job, 1, match.leader) != 1)
+			return false;
+	}
+	for (const auto* shell : g_population_engine_pcs) {
+		if (shell && shell->m == match.map && shell->pop.arena_team == 1 && shell->pop.arena_owner == match.leader)
+			match.opponents.push_back(shell->id);
+	}
+	return match.opponents.size() == match.jobs.size();
+}
+
+const char* population_arena_match_result(const PopulationArenaMatch& match, t_tick tick) {
+	if (std::none_of(match.members.begin(), match.members.end(), [&](const auto& member) {
+		return population_arena_player_alive(map_charid2sd(member.char_id), match.map);
+	}))
+		return "Defeat. No players remain in the fight.";
+
+	bool enemy_alive = false;
+	for (const auto id : match.opponents) {
+		const auto* shell = map_id2sd(id);
+		if (!shell || shell->m != match.map || shell->pop.arena_team != 1 || shell->pop.arena_owner != match.leader)
+			return "The match was canceled because an opponent is missing.";
+		enemy_alive |= !shell->pop.arena_eliminated && !pc_isdead(shell);
+	}
+	if (!enemy_alive)
+		return "Victory! All opponents were eliminated.";
+	return tick >= match.deadline ? "Time is up. The match is a draw." : nullptr;
+}
+
+TIMER_FUNC(population_arena_match_timer) {
+	auto iter = population_arena_matches.find(id);
+	if (iter == population_arena_matches.end() || iter->second.timer != tid)
+		return 0;
+	auto& match = iter->second;
+	match.timer = INVALID_TIMER;
+	auto* leader = map_charid2sd(match.leader);
+	const char* result = nullptr;
+	switch (match.phase) {
+		case ArenaPhase::Waiting:
+			if (!leader || !population_arena_roster_matches(match, *leader) ||
+				*population_arena_check_members(*leader, match.members, id))
+				result = "The match was canceled because the registered team is no longer ready.";
+			else if (population_arena_enter_players(match, id))
+				match.deadline = tick + population_arena_load_timeout;
+			else if (match.phase == ArenaPhase::Loading || tick >= match.deadline)
+				result = "The match was canceled because the team could not enter the arena.";
+			break;
+		case ArenaPhase::Loading:
+			if (!leader || !population_arena_roster_matches(match, *leader))
+				result = "The match was canceled because the registered party changed.";
+			else if (std::all_of(match.members.begin(), match.members.end(), [&](const auto& member) {
+				const auto* sd = map_charid2sd(member.char_id);
+				return population_arena_player_alive(sd, match.map) && sd->status.party_id == match.party_id;
+			})) {
+				if (population_arena_spawn_opponents(match)) {
+					match.phase = ArenaPhase::Fighting;
+					match.deadline = tick + population_arena_match_time;
+					for (const auto& member : match.members)
+						clif_displaymessage(map_charid2sd(member.char_id)->fd, "[Population Arena] Fight!");
+				} else
+					result = "The match was canceled because the full opposing team could not be spawned.";
+			} else if (tick >= match.deadline)
+				result = "The match was canceled because a player failed to load the arena.";
+			break;
+		case ArenaPhase::Fighting:
+			result = population_arena_match_result(match, tick);
+			break;
+		case ArenaPhase::Closing:
+			return 0;
+	}
+	if (result) {
+		match.result = result;
+		instance_destroy(id);
+	} else
+		match.timer = add_timer(tick + 500, population_arena_match_timer, id, 0);
+	return 0;
+}
+} // namespace
+
+const char* population_engine_arena_check(const map_session_data& leader, int size) {
+	std::vector<PopulationArenaMember> members;
+	const char* error = population_arena_get_roster(leader, size, members);
+	return *error ? error : population_arena_check_members(leader, members);
+}
+
+const char* population_engine_arena_register(map_session_data& leader, const std::vector<uint16_t>& jobs) {
+	std::vector<PopulationArenaMember> members;
+	const char* error = population_arena_get_roster(leader, static_cast<int>(jobs.size()), members);
+	if (*error)
+		return error;
+	error = population_arena_check_members(leader, members);
+	if (*error)
+		return error;
+
+	for (const char* name : {"Population Arena", "Population Arena Town", "Population Arena PvE"}) {
+		const auto definition = instance_search_db_name(name);
+		if (!definition)
+			continue;
+		const int32 id = instance_create(leader.status.char_id, name, IM_NONE);
+		if (id <= 0)
+			break;
+		auto& match = population_arena_matches.emplace(id, PopulationArenaMatch{
+			leader.status.char_id, leader.status.party_id, std::move(members), jobs, {}}).first->second;
+		match.deadline = gettick() + population_arena_load_timeout;
+		match.timer = add_timer(gettick() + 100, population_arena_match_timer, id, 0);
+		return "";
+	}
+	return "A private arena could not be created on this server.";
+}
+
+bool population_engine_arena_cancel(const map_session_data& leader) {
+	for (auto& entry : population_arena_matches) {
+		if (entry.second.leader == leader.status.char_id) {
+			entry.second.result = "The match was stopped by the registering player.";
+			return instance_destroy(entry.first);
+		}
+	}
+	return false;
+}
+
+bool population_engine_arena_is_private(int32 instance_id) {
+	return population_arena_matches.find(instance_id) != population_arena_matches.end();
+}
+
+bool population_engine_arena_can_enter(const map_session_data& sd, int32 instance_id) {
+	const auto& match = population_arena_matches.at(instance_id);
+	if (match.phase == ArenaPhase::Closing || sd.pop.arena_eliminated)
+		return false;
+	// Admission during setup is scoped to the character being warped or spawned.
+	if (match.phase == ArenaPhase::Loading && match.entering && sd.status.char_id == match.entering)
+		return true;
+	return match.phase != ArenaPhase::Waiting && match.contains(sd.status.char_id) &&
+		sd.m == match.map && sd.mapindex == map_id2index(match.map);
+}
+
+bool population_engine_arena_is_closing(int32 instance_id) {
+	const auto match = population_arena_matches.find(instance_id);
+	return match != population_arena_matches.end() && match->second.phase == ArenaPhase::Closing;
+}
+
+bool population_engine_arena_restore_instance_flags(int32 instance_id) {
+	const auto match = population_arena_matches.find(instance_id);
+	if (match == population_arena_matches.end())
+		return false;
+	if (match->second.map >= 0)
+		population_arena_set_flags(match->second.map);
+	return true;
+}
+
+void population_engine_arena_on_instance_destroy(int32 instance_id) {
+	const auto iter = population_arena_matches.find(instance_id);
+	if (iter == population_arena_matches.end())
+		return;
+	auto& match = iter->second;
+	match.phase = ArenaPhase::Closing;
+	if (match.timer != INVALID_TIMER)
+		delete_timer(match.timer, population_arena_match_timer);
+	if (match.map >= 0)
+		population_engine_arena_stop(map_getmapdata(match.map)->name);
+
+	const std::string message = std::string("[Population Arena] ") + match.result;
+	for (const auto& member : match.members) {
+		auto* sd = map_charid2sd(member.char_id);
+		if (!sd)
+			continue;
+		clif_displaymessage(sd->fd, message.c_str());
+		sd->pop.arena_eliminated = false;
+		if (!member.origin.map || sd->m != match.map)
+			continue;
+		if (pc_isdead(sd)) {
+			pc_setstand(sd, true);
+			pc_setrestartvalue(sd, 1);
+		}
+		pc_setpos(sd, member.origin.map, member.origin.x, member.origin.y, CLR_TELEPORT);
+	}
+	population_arena_matches.erase(iter);
+}
+
+bool population_engine_arena_player_on_team(const map_session_data& sd, uint32_t owner_char_id) {
+	const auto* match = population_arena_match_on_map(sd.m);
+	if (match)
+		return match->leader == owner_char_id && match->contains(sd.status.char_id);
+	return !owner_char_id || sd.status.char_id == owner_char_id;
+}
+
+static map_session_data* population_arena_formation_player(const map_session_data& shell) {
+	const auto* match = population_arena_match_on_map(shell.m);
+	if (!match)
+		return shell.pop.arena_owner ? map_charid2sd(shell.pop.arena_owner) : nullptr;
+	map_session_data* nearest = nullptr;
+	int best_gap = INT_MAX;
+	for (const auto& member : match->members) {
+		auto* sd = map_charid2sd(member.char_id);
+		if (!population_arena_player_alive(sd, match->map))
+			continue;
+		const int gap = distance_bl(&shell, sd);
+		if (gap < best_gap) {
+			best_gap = gap;
+			nearest = sd;
+		}
+	}
+	return nearest;
+}
+
 bool population_engine_arena_is_participant(const map_session_data* sd)
 {
 	if (!sd || population_engine_is_population_pc(sd->id)) return false;
+	if (const auto* match = population_arena_match_on_map(sd->m))
+		return match->contains(sd->status.char_id);
 	return std::any_of(g_population_engine_pcs.begin(), g_population_engine_pcs.end(),
 		[sd](const auto* bot) { return bot && bot->pop.arena_team &&
 			bot->pop.arena_owner == sd->status.char_id && bot->m == sd->m; });
@@ -4005,7 +4710,7 @@ static int32 population_arena_find_player_cb(block_list* bl, va_list ap) {
 bool population_engine_arena_group_step(map_session_data* sd)
 {
 	if (!sd || !sd->pop.arena_team) return false;
-	auto* player = sd->pop.arena_owner ? map_charid2sd(sd->pop.arena_owner) : nullptr;
+	auto* player = population_arena_formation_player(*sd);
 	if (!sd->pop.arena_owner)
 		map_foreachinmap(population_arena_find_player_cb, sd->m, BL_PC, &player);
 	if (!player || player->m != sd->m || !player->state.active || player->state.warping ||
@@ -4059,15 +4764,54 @@ bool population_engine_arena_group_step(map_session_data* sd)
 	return true;
 }
 
-/// Spawn `shell_count` population shells on `map_name` configured for PvP.
-/// Shells target real (non-shell) players so a player can observe and engage the AI.
-/// spawn_x/y set the team rally (0 = deterministic opposing starting lane).
-/// map_search_freecell guarantees walkability for all spawn positions.
-/// Shells share fake party ID 0x71000000|map_id so they don't fight each other.
-/// Returns the number of shells actually spawned (0 on error).
-int population_engine_arena_start(const char* map_name, int shell_count,
-								   int spawn_x, int spawn_y,
-								   uint16_t job_override, int team_id, uint32_t owner_char_id)
+/// Fill open Battlegrounds slots from the configured role pools.
+static std::vector<uint16_t> population_engine_bg_jobs(int count, PopulationDbSource source, int32 min_base_level,
+	int32 max_base_level, bool prefer_caster)
+{
+	std::vector<uint16_t> all, tanks, supports, attackers, casters;
+	auto& profiles = population_engine_db_for(source);
+	for (auto it = profiles.begin(); it != profiles.end(); ++it) {
+		const auto& profile = *it->second;
+		const int32 profile_max = profile.base_level_max >= 0 ? profile.base_level_max : profile.base_level_min;
+		if (max_base_level && (profile.base_level_min < min_base_level || profile_max > max_base_level))
+			continue;
+		const auto job = it->first;
+		all.push_back(job);
+		switch (it->second->role_type) {
+			case PopulationRoleType::Tank: tanks.push_back(job); break;
+			case PopulationRoleType::Support: supports.push_back(job); break;
+			default:
+				attackers.push_back(job);
+				if (prefer_caster && (pc_jobid2mapid(job) & MAPID_FIRSTMASK) == MAPID_MAGE)
+					casters.push_back(job);
+				break;
+		}
+	}
+	if (all.empty())
+		return {};
+
+	std::vector<uint16_t> jobs;
+	jobs.reserve(count);
+	if (count >= 3 && !tanks.empty())
+		jobs.push_back(tanks[rnd() % tanks.size()]);
+	if (count >= 2 && !supports.empty())
+		jobs.push_back(supports[rnd() % supports.size()]);
+	if (!casters.empty() && jobs.size() < static_cast<size_t>(count))
+		jobs.push_back(casters[rnd() % casters.size()]);
+	const auto& pool = attackers.empty() ? all : attackers;
+	while (jobs.size() < static_cast<size_t>(count))
+		jobs.push_back(pool[rnd() % pool.size()]);
+	return jobs;
+}
+
+/// Spawn mortal fighters for the arena, LMS or Battlegrounds.
+/// The spawn coordinates define the rally for team formats.
+/// Returns the number of fighters actually spawned.
+static int population_engine_spawn_pvp_shells(const char* map_name, int shell_count,
+	int spawn_x, int spawn_y, uint16_t job_override, int team_id, uint32_t owner_char_id,
+	uint64 lms_run, std::vector<int32>* special_shells, int32 bg_team = 0, int32 siege_guild = 0,
+	int32 min_bg_level = 0, int32 max_bg_level = 0, bool prefer_caster = false,
+	PopulationDbSource siege_source = PopulationDbSource::Battleground)
 {
 	if (!map_name || shell_count <= 0 || shell_count > 25 || (team_id != 1 && team_id != 2))
 		return 0;
@@ -4084,14 +4828,12 @@ int population_engine_arena_start(const char* map_name, int shell_count,
 		ShowWarning("population_engine_arena_start: unknown map '%s'.\n", map_name);
 		return 0;
 	}
+	auto* match = population_arena_match_on_map(mid);
+	if (match && (siege_guild || match->phase != ArenaPhase::Loading || team_id != 1 || match->leader != owner_char_id))
+		return 0;
 
-	// NOTE: We intentionally do NOT call population_engine_arena_stop() here.
-	// Scripts (see npc/custom/population/arena.txt) call start() in a loop —
-	// once per slot — so they can present a per-slot job menu. Stopping every
-	// call would wipe all prior spawns and leave only the last shell standing
-	// (which is what produced "5v5 ended up 1v1"). Callers that want a clean
-	// arena should call population_arena_stop("<map>") explicitly first; the
-	// arena script already does this once before its spawn loop.
+	// Callers can spawn one slot at a time for custom job selections. The match
+	// owns cleanup so each call can add to the team already on this map.
 
 	extern struct Battle_Config battle_config;
 	const size_t max_global = static_cast<size_t>(battle_config.population_engine_max_count);
@@ -4106,7 +4848,12 @@ int population_engine_arena_start(const char* map_name, int shell_count,
 	const std::vector<uint16_t>& yaml_pool = !population_pvp_db().arena_job_pool().empty()
 		? population_pvp_db().arena_job_pool()
 		: population_engine_db().arena_job_pool();
-	if (job_override != 0) {
+	const auto bg_source = max_bg_level ? PopulationDbSource::LowerKvm : PopulationDbSource::Battleground;
+	if (bg_team) {
+		job_pool = population_engine_bg_jobs(shell_count, bg_source, min_bg_level, max_bg_level, prefer_caster);
+		if (job_pool.empty())
+			return 0;
+	} else if (job_override != 0) {
 		// Validate job_override resolves to a known equipment profile (or its base job).
 		// We still spawn even if no profile matches; the spawn path falls back to
 		// get_job_weapon() and an empty equipment set (same behaviour as before).
@@ -4149,13 +4896,13 @@ int population_engine_arena_start(const char* map_name, int shell_count,
 	if (!mapdata || !mapdata->cell)
 		return 0;
 	int16 rally_x = 0, rally_y = 0;
-	if (spawn_x <= 0 || spawn_y <= 0) {
+	if (!lms_run && (spawn_x <= 0 || spawn_y <= 0)) {
 		if (!population_engine_arena_rally(map_name, team_id, rally_x, rally_y)) return 0;
 		spawn_x = rally_x; spawn_y = rally_y;
 	}
 	// Repeated per-slot start calls reuse their team's existing rally point.
 	for (auto* bot : g_population_engine_pcs) {
-		if (bot && bot->m == mid && bot->pop.arena_team == team_id && bot->pop.arena_owner == owner_char_id) {
+		if (!lms_run && !bg_team && !siege_guild && bot && bot->m == mid && bot->pop.arena_team == team_id && bot->pop.arena_owner == owner_char_id) {
 			spawn_x = bot->pop.spawn_x; spawn_y = bot->pop.spawn_y; break;
 		}
 	}
@@ -4188,16 +4935,29 @@ int population_engine_arena_start(const char* map_name, int shell_count,
 	(void)arena_hard_cap; // reserved for future bookkeeping
 	for (int i = 0; i < shell_count; ++i) {
 		int x = 0, y = 0;
-		// Keep each shell within two cells of the shared team rally point.
-		const int jx = spawn_x;
-		const int jy = spawn_y;
-		if (!find_spawn_cell(jx, jy, x, y))
+		if (lms_run) {
+			int16 sx = 0, sy = 0;
+			bool placed = false;
+			for (int attempt = 0; attempt < 8 && !placed; ++attempt)
+				placed = map_search_freecell(nullptr, mid, &sx, &sy, -1, -1, 1) &&
+					!map_count_oncell(mid, sx, sy, BL_PC, 0) &&
+					!npc_check_areanpc(1, mid, sx, sy, 0);
+			if (!placed)
+				break;
+			x = sx;
+			y = sy;
+		} else if (!find_spawn_cell(spawn_x, spawn_y, x, y))
 			continue;
 
-		// Pick the job for this shell from the arena composition.
+		// Use the profile database that supplied the job pool.
 		uint16_t job_id = job_pool[static_cast<size_t>(i)];
-		PopulationDbSource pop_src = PopulationDbSource::Pvp;
-		auto equipment = population_pvp_db().find(job_id);
+		PopulationDbSource pop_src = siege_guild ? siege_source : bg_team ? bg_source : PopulationDbSource::Pvp;
+		auto equipment = population_engine_db_for(pop_src).find(job_id);
+		if (siege_guild && siege_source == PopulationDbSource::LowerKvm &&
+			(!equipment || equipment->base_level_min <= 0 || equipment->base_level_min >= 60 || equipment->base_level_max >= 60))
+			break;
+		if (!equipment && (bg_team || siege_guild))
+			break;
 		if (!equipment) {
 			const uint16_t base_job = get_base_job(job_id);
 			if (base_job != job_id) equipment = population_pvp_db().find(base_job);
@@ -4252,25 +5012,44 @@ int population_engine_arena_start(const char* map_name, int shell_count,
 		// Arena shells are always mortal — force the Mortal flag.
 		const uint32_t arena_flags = (pop_cfg ? pop_cfg->flags : 0u) | PSF::Mortal | PSF::CombatActive;
 
+		if (match)
+			match->entering = POPULATION_ENGINE_CHAR_ID_BASE + index;
 		map_session_data* sd = population_engine_spawn_shell(
 			mid, x, y, index, job_id, sex, hair_style,
 			hair_color, weapon, shield, head_top, head_mid, head_bottom,
-			0, cloth_color, garment, init_script, skip_arrow, pop_cfg, 3 /*dungeon category*/, pop_src);
+			0, cloth_color, garment, init_script, skip_arrow, pop_cfg, 3 /*dungeon category*/, pop_src,
+			nullptr, bg_team != 0);
+		if (match)
+			match->entering = 0;
 
 		if (sd) {
-			// Override flags to ensure mortal and set arena team marker.
+			// Both PvP formats use mortal shells with event-owned movement.
 			sd->pop.flags = arena_flags;
-			sd->pop.arena_team = static_cast<int8_t>(team_id);
-			sd->pop.arena_owner = owner_char_id;
-			sd->pop.spawn_x = spawn_x; sd->pop.spawn_y = spawn_y;
 			sd->pop.profile_config = equipment;
 			sd->pop.behavior = sd->pop.behavior_base = static_cast<uint8>(PopulationBehavior::Combat);
 			population_engine_path_erase_for_pc(sd->id);
 
-			// Team-specific party ID: team-1 and team-2 shells don't buff each other.
-			const uint32_t team_base = (team_id == 2) ? 0x72000000u : 0x71000000u;
-			sd->status.party_id = static_cast<int32>(team_base
-				| static_cast<uint32>(static_cast<uint16>(mid)));
+			if (bg_team) {
+				if (!bg_team_join(bg_team, sd, false)) {
+					population_engine_shell_release(sd);
+					break;
+				}
+				special_shells->push_back(sd->id);
+			} else if (siege_guild) {
+				sd->pop.siege_fighter = true;
+				sd->status.guild_id = siege_guild;
+				special_shells->push_back(sd->id);
+			} else if (lms_run) {
+				sd->pop.event_run = lms_run;
+				special_shells->push_back(sd->id);
+			} else {
+				sd->pop.arena_team = static_cast<int8_t>(team_id);
+				sd->pop.arena_owner = owner_char_id;
+				sd->pop.spawn_x = spawn_x;
+				sd->pop.spawn_y = spawn_y;
+				const uint32_t team_base = team_id == 2 ? 0x72000000u : 0x71000000u;
+				sd->status.party_id = static_cast<int32>(team_base | static_cast<uint16>(mid));
+			}
 
 			g_population_engine_pcs.push_back(sd);
 			population_engine_shell_index_add(sd);
@@ -4281,6 +5060,97 @@ int population_engine_arena_start(const char* map_name, int shell_count,
 		}
 	}
 	return spawned;
+}
+
+int population_engine_arena_start(const char* map_name, int shell_count, int spawn_x, int spawn_y,
+	uint16_t job_override, int team_id, uint32_t owner_char_id)
+{
+	return population_engine_spawn_pvp_shells(map_name, shell_count, spawn_x, spawn_y, job_override, team_id,
+		owner_char_id, 0, nullptr);
+}
+
+bool population_engine_lms_spawn(int16 map_id, uint64 run, int count, std::vector<int32>& shells)
+{
+	if (count == 0)
+		return true;
+	const auto* mapdata = map_id >= 0 ? map_getmapdata(map_id) : nullptr;
+	return g_population_engine_running && mapdata && mapdata->cell && run &&
+		population_engine_spawn_pvp_shells(mapdata->name, count, 0, 0, 0, 1, 0, run, &shells) == count;
+}
+
+bool population_engine_bg_spawn(int16 map_id, int32 team_id, int16 x, int16 y, int count,
+	std::vector<int32>& shells, int32 min_base_level, int32 max_base_level, bool prefer_caster)
+{
+	if (count == 0)
+		return true;
+	const auto* mapdata = map_id >= 0 ? map_getmapdata(map_id) : nullptr;
+	return g_population_engine_running && mapdata && mapdata->getMapFlag( MF_BATTLEGROUND ) &&
+		population_engine_spawn_pvp_shells(mapdata->name, count, x, y, 0, 1, 0, 0, &shells, team_id, 0,
+			min_base_level, max_base_level, prefer_caster) == count;
+}
+
+void population_engine_bg_stop(int16 map_id, const std::vector<int32>& shells)
+{
+	for (const auto id : shells) {
+		auto* shell = map_id2sd(id);
+		if (shell && shell->pop.bg_fighter && shell->m == map_id)
+			population_engine_remove_managed_shell(shell);
+	}
+}
+
+#include "population_siege.inc"
+
+bool population_engine_event_spawn(int16 map_id, uint64 run, int count, int16 x, int16 y,
+	std::vector<int32>& shells)
+{
+	const auto* mapdata = map_id >= 0 ? map_getmapdata(map_id) : nullptr;
+	if (!g_population_engine_running || !run || !mapdata || !mapdata->cell)
+		return false;
+
+	PopulationEngine novice{};
+	novice.base_level_min = novice.job_level_min = 1;
+	novice.agi_min = novice.vit_min = novice.intl_min = novice.luk_min = 1;
+	novice.str_min = novice.dex_min = 9;
+	novice.flags = PSF::Mortal | PSF::CombatActive | PSF::AttackOnly;
+	const int radius = (x && y) ? 6 : -1;
+	for (int i = 0; i < count; ++i) {
+		int16 sx = x, sy = y;
+		if (!map_search_freecell(nullptr, map_id, &sx, &sy, radius, radius, 1))
+			return false;
+		const uint32_t index = population_engine_allocate_index();
+		if (!index)
+			return false;
+
+		const char sex = (rnd() % 2) ? 'M' : 'F';
+		auto* shell = population_engine_spawn_shell(map_id, sx, sy, index, JOB_NOVICE,
+			sex, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, nullptr, true, &novice);
+		if (!shell)
+			return false;
+		shell->pop.event_run = run;
+		population_engine_path_erase_for_pc(shell->id);
+		g_population_engine_pcs.push_back(shell);
+		population_engine_shell_index_add(shell);
+		++g_population_engine_count;
+		++g_population_engine_stats.active_units;
+		++g_population_engine_stats.total_created;
+		shells.push_back(shell->id);
+	}
+	return true;
+}
+
+void population_engine_event_stop(uint64 run, const std::vector<int32>& shells)
+{
+	for (const auto id : shells) {
+		auto* shell = map_id2sd(id);
+		if (shell && shell->pop.event_run == run)
+			population_engine_remove_managed_shell(shell);
+	}
+}
+
+bool population_engine_is_single_life_fighter(const map_session_data* sd)
+{
+	return sd && (sd->pop.arena_team || sd->pop.event_run || population_engine_arena_is_participant(sd) ||
+		chrif_event_lms_fighter(*sd));
 }
 
 /// Remove all arena shells from `map_name` and release them.
@@ -4368,6 +5238,18 @@ int population_engine_arena_relation(const block_list *s_bl, const block_list *t
 	const map_session_data *s_sd = reinterpret_cast<const map_session_data*>(s_bl);
 	const map_session_data *t_sd = reinterpret_cast<const map_session_data*>(t_bl);
 
+	if (const auto* match = population_arena_match_on_map(s_sd->m)) {
+		const auto team = [&](const map_session_data& sd) {
+			if (population_engine_is_transient(sd))
+				return sd.pop.arena_owner == match->leader ? static_cast<int>(sd.pop.arena_team) : 0;
+			return match->contains(sd.status.char_id) ? 2 : 0;
+		};
+		const int source_team = team(*s_sd), target_team = team(*t_sd);
+		if (source_team && target_team)
+			return source_team == target_team ? 1 : -1;
+		return 0;
+	}
+
 	const int s_team = s_sd->pop.arena_team;
 	const int t_team = t_sd->pop.arena_team;
 	const uint32_t owner = s_team ? s_sd->pop.arena_owner : t_sd->pop.arena_owner;
@@ -4401,3 +5283,5 @@ bool population_engine_arena_is_ally(const map_session_data *a, const map_sessio
 		reinterpret_cast<const block_list*>(a),
 		reinterpret_cast<const block_list*>(b)) > 0;
 }
+
+#include "population_event.inc"

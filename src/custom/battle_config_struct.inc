@@ -14,6 +14,7 @@
 
 
 int32 population_engine_max_count;
+int32 population_engine_companion_duration_seconds;
 /// 0 = warn and fix invalid YAML rows; 1 = discard entire equipment DB if any validation error
 int32 population_engine_equipment_strict_load;
 /// Phase 3 chat (db/population_chat.yml + ChatProfile on equipment rows)

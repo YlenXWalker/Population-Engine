@@ -1,0 +1,7 @@
+//===== rAthena Script =======================================
+//= Population Bandis WoE SE
+//===== Description: =========================================
+//= Registers Bandis with the shared Population siege controller.
+//============================================================
+
+-	duplicate(PopulationSE#arug_cas03)	PopulationSE#arug_cas05	-1

@@ -65,6 +65,7 @@ OnAgitStart:
 	if (strnpcinfo(0) == "Gld_Agit_Manager") end;
 	MapRespawnGuildID strnpcinfo(2),GetCastleData(strnpcinfo(2),CD_GUILD_ID),6;
 	GvgOn strnpcinfo(2);
+	woe_population_start strnpcinfo(2);
 
 // Spawn (fall through), or respawn the Emperium once it has been broken.
 OnStartArena:
@@ -119,6 +120,7 @@ OnAgitBreak:
 
 	// Set new Castle Occupant
 	SetCastleData strnpcinfo(2),CD_GUILD_ID, .@GID;
+	woe_population_stop strnpcinfo(2);
 
 	// Announce that the Emperium is destroyed, and respawn all but new castle-occupants.
 	mapannounce strnpcinfo(2),"The emperium has been destroyed.",bc_map|bc_woe,"0x00CCFF",FW_NORMAL,12;
@@ -148,6 +150,7 @@ OnAgitBreak:
 OnAgitEnd:
 	if (strnpcinfo(0) == "Gld_Agit_Manager") end;
 	GvgOff strnpcinfo(2);
+	woe_population_stop strnpcinfo(2);
 	// If the castle has no owner at the end of WoE, do not kill Emperium.
 	if (GetCastleData(strnpcinfo(2),CD_GUILD_ID)) {
 		KillMonster strnpcinfo(2),"Agit#"+strnpcinfo(2)+"::OnAgitBreak";

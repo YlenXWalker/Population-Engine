@@ -1,0 +1,1123 @@
+//===== rAthena Script =======================================
+//= Basic Event Manager
+//===== By: ==================================================
+//= Mabuhay
+//===== Improved By: =========================================
+//= Louis T Steinhil
+//===== Current Version: =====================================
+//= 2.0
+//===== Compatible With: =====================================
+//= rAthena Project
+//===== Description: =========================================
+//= Currently added are the ff :
+//= {#} NAME - "NPC_NAME"
+//= [1] Bombring - "Event_Bombring"
+//= [2] Dice - "Event_Dice"
+//= [3] Last Man Standing - "Event_LMS"
+//= [4] Novice V Zombie - "Event_NvZ"
+//= [5] Poring Catcher - "Poring_Catcher"
+//= [6] Poring Hunter - "Poring_Hunter" (Added 12-15-2019)
+//===== Additional Comments: =================================
+//=	1.1 Cleaned and edited for general use. [Euphy]
+//=	1.1a Added 'disable_items' command. [Euphy]
+//=	2.0 Update fixes
+//=		Critical Bugs Fixed
+//=		#	Bug	Fix
+//=			1	NvZ stale state — last player dies, .start stuck
+//=				at 2, timer runs forever, zombies spawn on empty
+//=				map	OnPCDieEvent now handles remaining == 0
+//=				(all dead → cleanup + announce) and remaining == 1
+//=				(winner). Added sc_end SC_DECREASEAGI on warp-out.
+//=			2	Poring Hunter wrong map — mapflags applied to
+//=				quiz_02 instead of pvp_n_1-2 Changed setmapflag
+//=				"quiz_02" → setmapflag "pvp_n_1-2"
+//=			3	Poring Catcher broken mob — "Lolwut!?" missing
+//=				strnpcinfo(0)+ prefix	Fixed label to
+//=				strnpcinfo(0)+"::OnMobKilled"
+//=		Moderate Bugs Fixed
+//=		#	Bug	Fix
+//=			4	Dice stranded players — 5-round timeout leaves
+//=				players stuck on map	Added sleep 3000;
+//=				mapwarp "quiz_02","prontera",rand(...) after timeout
+//=			5	NvZ dead inventory check — @inventorylist_amount
+//=				doesn't exist in rAthena Changed to @inventorylist_count
+//=				with close (was close2 + dead variable clear)
+//=			6	Poring Catcher race condition — OnMobKilled and
+//=				OnMobKilledWin could overlap Added .pc_done guard variable,
+//=				reset in OnStart
+//=		Minor Fixes
+//=		#	Fix
+//=			7	NvZ: added 5-minute max duration via .nvz_rounds counter
+//=				in OnTimer20000 with proper cleanup and survivor rewards
+//=			8	Bombring: no-participants mapwarp now uses rand(148,163),
+//=				rand(167,186) (was static 150,180)
+//=			9	NvZ: no-participants mapwarp now uses rand() coordinates
+//=		Centralization Added
+//=		#	Feature	Details
+//=			OnDistributeReward	Single reward-distribution label in Event_Manager
+//=			— all 6 events now call doevent "Event_Manager::OnDistributeReward"
+//=			instead of copy-pasting 10 lines each
+//=			OnResetEvent GM force-reset for stuck events: call with NPC name + map name
+//=			to kill monsters, stop timers, warp everyone out, and reset .start
+//============================================================
+
+-	script	Event_Manager	FAKE_NPC,{
+OnInit:
+	if ( worldevent_enabled() ) {
+		bindatcmd "eventstart", "World_Event_UI::OnStart", 60, 60;
+		bindatcmd "eventjoin", "World_Event_UI::OnJoin";
+		bindatcmd "eventreset", "World_Event_UI::OnReset", 60, 60;
+		end;
+	}
+	// 1 = item reward
+	// 2 = variable/cashpoints reward
+	// If you want to set item and variable/cashpoints rewards, do 1|2.
+	// If you only want 1, just choose between 1 or 2
+	$event_options = 2;
+
+	// If item reward enabled
+	// What items will be rewarded
+	setarray $event_item_reward,
+		501, 10,
+		502, 5;
+
+	// If variable reward.. set to your variable.
+	// If cashpoints.. set to #CASHPOINTS / #KAFRAPOINTS (Free Cash Points)
+	$event_var$ = "#EVENT_POINTS";
+
+	// Variable name?
+	// If cash points, set to Cash Points
+	// If your custom var, set to the name of that thing.
+	$event_var_name$ = "Event Points";
+
+	// How much points gain if #VAR / #CASHPOINTS / #KAFRAPOINTS?
+	$event_var_gain = 10;
+
+	$event_item_arr = getarraysize($event_item_reward);
+
+	// @eventstart for GM
+	bindatcmd "eventstart", strnpcinfo(0)+"::OnStart",60,60;
+
+	// @eventjoin
+	bindatcmd "eventjoin", strnpcinfo(0)+"::OnJoinEvent";
+	end;
+
+OnStart:
+	mes "Select what event to start:";
+	next;
+	switch(select("~ Bombring","~ Dice","~ LMS","~ Poring Catcher","~ NvZ","~ Poring Hunter")) {
+	case 1: .@npc$ = "Event_Bombring"; break;
+	case 2: .@npc$ = "Event_Dice"; break;
+	case 3: .@npc$ = "Event_LMS"; break;
+	case 4: .@npc$ = "Poring_Catcher"; break;
+	case 5: .@npc$ = "Event_NvZ"; break;
+	case 6: .@npc$ = "Poring_Hunter"; break;
+	}
+	donpcevent .@npc$+"::OnStart";
+	end;
+
+OnJoinEvent:
+	mes "[ Event Status ]";
+	mes "Event are as follows : ";
+	next;
+	switch(select(
+		"Bombring Event - "+ ((getvariableofnpc(.start,"Event_Bombring") == 1) ? "^0000ffJoin Event":((getvariableofnpc(.start,"Event_Bombring") == 2) ? "^0000ffEvent On-Going":"^ff0000Not Available"))+"^000000",
+		"Dice Event - "+ ((getvariableofnpc(.start,"Event_Dice") == 1) ? "^0000ffJoin Event":((getvariableofnpc(.start,"Event_Dice") == 2) ? "^0000ffEvent On-Going":"^ff0000Not Available"))+"^000000",
+		"Last Man Standing - "+ ((getvariableofnpc(.start,"Event_LMS") == 1) ? "^0000ffJoin Event":((getvariableofnpc(.start,"Event_LMS") == 2) ? "^0000ffEvent On-Going":"^ff0000Not Available"))+"^000000",
+		"Poring Catcher - "+ ((getvariableofnpc(.start,"Poring_Catcher") == 1) ? "^0000ffJoin Event":((getvariableofnpc(.start,"Poring_Catcher") == 2) ? "^0000ffEvent On-Going":"^ff0000Not Available"))+"^000000",
+		"Novice v Zombie Event - "+ ((getvariableofnpc(.start,"Event_NvZ") == 1) ? "^0000ffJoin Event":((getvariableofnpc(.start,"Event_NvZ") == 2) ? "^0000ffEvent On-Going":"^ff0000Not Available"))+"^000000",
+		"Poring Hunter Event - "+ ((getvariableofnpc(.start,"Poring_Hunter") == 1) ? "^0000ffJoin Event":((getvariableofnpc(.start,"Poring_Hunter") == 2) ? "^0000ffEvent On-Going":"^ff0000Not Available"))+"^000000"
+	)) {
+	case 1:
+		.@start = getvariableofnpc(.start,"Event_Bombring");
+		.@map$ = "quiz_02"; .@x = 59; .@y = 345;
+		break;
+
+	case 2:
+		.@start = getvariableofnpc(.start,"Event_Dice");
+		.@map$ = "quiz_02"; .@x = 55; .@y = 87;
+		break;
+
+	case 3:
+		.@start = getvariableofnpc(.start,"Event_LMS");
+		.@map$ = "06guild_01"; .@x = 0; .@y = 0;
+		break;
+
+	case 4:
+		.@start = getvariableofnpc(.start,"Poring_Catcher");
+		.@map$ = "poring_w01"; .@x = 100; .@y = 100;
+		break;
+
+	case 5:
+		.@start = getvariableofnpc(.start,"Event_NvZ");
+		if ( BaseLevel > 1 || Class != 0 ) {
+			mes "Only Lv 1 Novice can enter.";
+			close;
+		}
+		getinventorylist;
+		if ( @inventorylist_count ) {
+			mes "You must store all your items first.";
+			close;
+		}
+		sc_start SC_DECREASEAGI,600000,10;
+		.@map$ = "quiz_01"; .@x = 42; .@y = 369;
+		break;
+
+	case 6:
+		.@start = getvariableofnpc(.start,"Poring_Hunter");
+		getinventorylist;
+		if ( @inventorylist_count ) {
+			mes "Make sure you dont have anything in your inventory.";
+			close;
+		}
+		.@map$ = "pvp_n_1-2"; .@x = 0; .@y = 0;
+		@phunter_points = 0;
+		break;
+	}
+	if ( !.@start ) {
+		mes "Event is not available.";
+		close;
+	} else if ( .@start == 2 ) {
+		mes "Event is on-going";
+		close;
+	}
+	sc_end SC_ALL;
+	percentheal 100,100;
+	warp .@map$, .@x, .@y;
+	end;
+
+	// OnClock<hour><minute>: donpcevent "<npc_name>::OnStart";
+	OnClock0000: if ( !worldevent_enabled() ) donpcevent "Event_Bombring::OnStart"; end; //----- 12 mn
+	OnClock0100: if ( !worldevent_enabled() ) donpcevent "Event_Dice::OnStart"; end;
+	OnClock0200: if ( !worldevent_enabled() ) donpcevent "Event_LMS::OnStart"; end;
+	OnClock0300: if ( !worldevent_enabled() ) donpcevent "Poring_Catcher::OnStart"; end;
+	OnClock0400: if ( !worldevent_enabled() ) donpcevent "Event_NvZ::OnStart"; end;
+	OnClock0500: if ( !worldevent_enabled() ) donpcevent "Poring_Hunter::OnStart"; end;
+	OnClock0600: if ( !worldevent_enabled() ) donpcevent "Event_Bombring::OnStart"; end; //----- 6 am
+	OnClock0700: if ( !worldevent_enabled() ) donpcevent "Event_Dice::OnStart"; end;
+	OnClock0800: if ( !worldevent_enabled() ) donpcevent "Event_LMS::OnStart"; end;
+	OnClock0900: if ( !worldevent_enabled() ) donpcevent "Poring_Catcher::OnStart"; end;
+	OnClock1000: if ( !worldevent_enabled() ) donpcevent "Event_NvZ::OnStart"; end;
+	OnClock1100: if ( !worldevent_enabled() ) donpcevent "Poring_Hunter::OnStart"; end;
+	OnClock1200: if ( !worldevent_enabled() ) donpcevent "Event_Bombring::OnStart"; end; //----- 12 nn
+	OnClock1300: if ( !worldevent_enabled() ) donpcevent "Event_Dice::OnStart"; end;
+	OnClock1400: if ( !worldevent_enabled() ) donpcevent "Event_LMS::OnStart"; end;
+	OnClock1500: if ( !worldevent_enabled() ) donpcevent "Poring_Catcher::OnStart"; end;
+	OnClock1600: if ( !worldevent_enabled() ) donpcevent "Event_NvZ::OnStart"; end;
+	OnClock1700: if ( !worldevent_enabled() ) donpcevent "Poring_Hunter::OnStart"; end;
+	OnClock1800: if ( !worldevent_enabled() ) donpcevent "Event_Bombring::OnStart"; end; //----- 6 pm
+	OnClock1900: if ( !worldevent_enabled() ) donpcevent "Event_Dice::OnStart"; end;
+	OnClock2000: if ( !worldevent_enabled() ) donpcevent "Event_LMS::OnStart"; end;
+	OnClock2100: if ( !worldevent_enabled() ) donpcevent "Poring_Catcher::OnStart"; end;
+	OnClock2200: if ( !worldevent_enabled() ) donpcevent "Event_NvZ::OnStart"; end;
+	OnClock2300: if ( !worldevent_enabled() ) donpcevent "Poring_Hunter::OnStart"; end; //----- 11 pm
+
+// Centralized reward distribution — call via donpcevent with player attached
+OnDistributeReward:
+	if ( worldevent_enabled() ) return;
+	if ( $event_options & 1 ) {
+		for ( .@j = 0; .@j < $event_item_arr; .@j += 2 )
+			getitem $event_item_reward[.@j], $event_item_reward[.@j+1];
+	}
+	if ( $event_options & 2 ) {
+		setd $event_var$, getd($event_var$) + $event_var_gain;
+		dispbottom "You gained " + $event_var_gain + " " + $event_var_name$ + ". You now have " + getd($event_var$) + " " + $event_var_name$ + ".";
+	}
+	return;
+
+// GM force-reset for stuck events: donpcevent "Event_Manager::OnResetEvent", <npc$>, <map$>;
+OnResetEvent:
+	.@npc$ = getarg(0);
+	.@map$ = getarg(1);
+	donpcevent .@npc$ + "::OnReset";
+	killmonsterall .@map$;
+	mapwarp .@map$, "prontera", rand(148,163), rand(167,186);
+	announce "[Event Manager] " + .@npc$ + " has been force-reset by a GM.", bc_all;
+	end;
+}
+
+// Bombring Event
+
+-	script	Event_Bombring	-1,{
+OnInit:
+	// Mapflags
+	setarray .@mapflag,
+		mf_loadevent,
+		mf_nowarp,
+		mf_nowarpto,
+		mf_noskill,
+		mf_noteleport,
+		mf_nomemo,
+		mf_nosave,
+		mf_noicewall,
+		mf_nobranch,
+		mf_noreturn,
+		mf_nocommand;
+
+	for ( .@i = 0; .@i < getarraysize(.@mapflag); .@i++)
+		setmapflag "quiz_02", .@mapflag[.@i];
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnStart:
+	if ( .start ) end;
+	.round = 0;
+	.start = 1;
+	killmonsterall "quiz_02";
+	announce "Bombring: We are going to have a Bombring event.",0;
+	if ( worldevent_enabled() ) end;
+	sleep (worldevent_enabled() ? worldevent_delay(10000) : 10000);
+	announce "Bombring: For those who wants to join, use @eventjoin",0;
+	sleep (worldevent_enabled() ? worldevent_delay(10000) : 10000);
+	announce "Bombring: After 1 Minute Event will close.",0;
+	sleep (worldevent_enabled() ? worldevent_delay(10000) : 10000);
+	announce "Bombring: So please if you want to join. use @eventjoin",0;
+	sleep (worldevent_enabled() ? worldevent_delay(60000) : 60000);
+	announce "Bombring: The entry to the event is now closed.",bc_all,0x0ceedb;
+	if ( getmapusers("quiz_02") < 1 ) {
+		announce "Bombring: Not enough participants.",bc_all,0x0ceedb;
+		.start = false;
+		mapwarp "quiz_02", "prontera", rand(148,163), rand(167,186);
+		if ( worldevent_enabled() && !.start ) worldevent_complete();
+		end;
+	}
+	.start = 2;
+OnRun:
+	.start = 2;
+	sleep (worldevent_enabled() ? worldevent_delay(3500) : 3500);
+	mapannounce "quiz_02","We're about to begin the event.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "quiz_02","The rules are simple.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2000) : 2000);
+	mapannounce "quiz_02","Event will run for 30 seconds for 5 total rounds.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "quiz_02","All you have to do is avoid Bombrings and stay alive for 30 seconds.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2000) : 2000);
+	mapannounce "quiz_02","That's all. Let's begin.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(3000) : 3000);
+	while ( .round < 5 ) {
+		.@count = getmapusers("quiz_02") + worldevent_population_alive();
+		.round++;
+		mapannounce "quiz_02","Round "+.round,bc_map,0x0ceedb;
+		areamonster "quiz_02",48,334,71,357,"Run for you life!",1904, 5 * .@count * .round;
+		sleep (worldevent_enabled() ? worldevent_delay(10000 - ( 1000*.round )) : 10000 - ( 1000*.round ));
+	}
+	.@count = getmapusers("quiz_02");
+	if ( !.@count && worldevent_population_alive() )
+		announce "Bombring: Population survived the bombrings.",bc_all,0x0ceedb;
+	else if ( !.@count )
+		announce "Bombring: No one survived the bombrings.",bc_all,0x0ceedb;
+	else if ( .@count ) {
+		.@size = getmapunits(BL_PC,"quiz_02",.@aid);
+		if ( .@size > 1 ) announce "A lot players has won the Bombring Event.",bc_all,0x0ceedb;
+		for ( .@i = 0; .@i < getarraysize(.@aid); .@i++) {
+			attachrid .@aid[.@i];
+			if ( .@size == 1 ) announce strcharinfo(0)+" has won the Bombring Event.",bc_all,0x0ceedb;
+			if ( worldevent_enabled() ) worldevent_reward(); else doevent "Event_Manager::OnDistributeReward";
+		}
+		detachrid;
+	}
+	.start = false;
+	sleep (worldevent_enabled() ? worldevent_delay(5000) : 5000);
+	mapwarp "quiz_02","prontera",rand(148,163),rand(167,186);
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnPCDieEvent:
+	if ( .start && strcharinfo(3) == "quiz_02" )
+		warp "prontera",rand(148,163),rand(167,186);
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnReset:
+	.start = false;
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+}
+
+// Dice Event
+
+-	script	Event_Dice	-1,{
+OnInit:
+	// Mapflags
+	setarray .@mapflag,
+		mf_loadevent,
+		mf_nowarp,
+		mf_nowarpto,
+		mf_noskill,
+		mf_noteleport,
+		mf_nomemo,
+		mf_nosave,
+		mf_noicewall,
+		mf_nobranch,
+		mf_noreturn;
+
+	for ( .@i = 0; .@i < getarraysize(.@mapflag); .@i++)
+		setmapflag "quiz_02", .@mapflag[.@i];
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnStart:
+	if ( .start ) end;
+	.start = 1;
+	for(.@i = 1;.@i <= 4;.@i++) {
+		disablenpc "Back#"+.@i;
+		disablenpc "Box "+.@i;
+	}
+	announce "Dice: We are going to have a Dice event.",0;
+	if ( worldevent_enabled() ) end;
+	sleep (worldevent_enabled() ? worldevent_delay(10000) : 10000);
+	announce "Dice: For those who wants to join, use @eventjoin",0;
+	sleep (worldevent_enabled() ? worldevent_delay(10000) : 10000);
+	announce "Dice: After 1 Minute Event will close.",0;
+	sleep (worldevent_enabled() ? worldevent_delay(10000) : 10000);
+	announce "Dice: So please if you want to join. use @eventjoin",0;
+	sleep (worldevent_enabled() ? worldevent_delay(60000) : 60000);
+	announce "Dice: The entry to the event is now closed.",bc_all,0x0ceedb;
+	if ( !getmapusers("quiz_02") ) {
+		announce "Dice: Not enough participants.",bc_all,0x0ceedb;
+		.start = false;
+		if ( worldevent_enabled() && !.start ) worldevent_complete();
+		end;
+	}
+	.start = 2;
+OnRun:
+	.start = 2;
+	sleep (worldevent_enabled() ? worldevent_delay(3500) : 3500);
+	mapannounce "quiz_02","We're about to begin the event.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "quiz_02","The rules are simple.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "quiz_02","You'll have to enter one of the 4 avaiaible boxes.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "quiz_02","Then a four sides dice will be thrown. The number it shows will be the saved number.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "quiz_02","Remember to enter the boxes!",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2000) : 2000);
+	mapannounce "quiz_02","That's all. Let's begin.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(3000) : 3000);
+	while(!.@end && .start && .@rounds < 5) {
+		for(.@i = 1;.@i <= 4;.@i++) {
+			enablenpc "Back#"+.@i;
+			enablenpc "Box "+.@i;
+		}
+		sleep (worldevent_enabled() ? worldevent_delay(1500) : 1500);
+		mapannounce "quiz_02","The dice will soon be thrown. Enter the desired box clicking the metalic number inside them.",bc_map,0x0ceedb;
+		if ( worldevent_enabled() ) worldevent_population_dice(0);
+		sleep (worldevent_enabled() ? worldevent_delay(20000) : 20000);
+		for(.@i = 5;.@i > 0;.@i--) {
+			mapannounce "quiz_02",.@i+"...",bc_map,0x0ceedb;
+			sleep (worldevent_enabled() ? worldevent_delay(990) : 990);
+		}
+		for(.@i = 1;.@i <= 4;.@i++) {
+			disablenpc "Back#"+.@i;
+			disablenpc "Box "+.@i;
+		}
+		areawarp "quiz_02",32,95,79,76,"prontera",rand(148,163),rand(167,186);
+		areawarp "quiz_02",80,85,80,76,"prontera",rand(148,163),rand(167,186);
+		areawarp "quiz_02",31,85,31,76,"prontera",rand(148,163),rand(167,186);
+		.@n = rand(1,4);
+		if ( worldevent_enabled() ) worldevent_population_dice(.@n);
+		mapannounce "quiz_02","Time! The dice shows the number "+.@n+".",bc_map,0x0ceedb;
+		setarray .@cords1[0],33,41;
+		setarray .@cords2[0],45,53;
+		setarray .@cords3[0],57,65;
+		setarray .@cords4[0],69,77;
+		for(.@i = 1;.@i <= 4;.@i++) {
+			if(.@i != .@n)
+				areawarp "quiz_02",getd(".@cords"+.@i+"[0]"),52,getd(".@cords"+.@i+"[1]"),73,"prontera",rand(148,163),rand(167,186);
+		}
+		sleep (worldevent_enabled() ? worldevent_delay(3000) : 3000);
+		.@population = worldevent_population_alive();
+		.@remaining = getmapusers("quiz_02") + .@population;
+		if ( .@remaining <= 3 && .start && .@remaining ) {
+			mapannounce "quiz_02","The event is now over! Winners, enjoy your prizes!",bc_map,0x0ceedb;
+			if ( .@population )
+				announce "Dice: Population survived the final roll.", bc_all, 0x0ceedb;
+			.@size = getmapunits(BL_PC,"quiz_02",.@players);
+			.start = false;
+			for(.@i = 0;.@i < .@size;.@i++) {
+				attachrid .@players[.@i];
+				announce strcharinfo(0)+" has won the Dice Event.",bc_all,0x0ceedb;
+				if ( worldevent_enabled() ) worldevent_reward(); else doevent "Event_Manager::OnDistributeReward";
+				warp "prontera",rand(148,163),rand(167,186);
+			}
+		} else if ( !.@remaining ) {
+			.@end = true;
+			.start = false;
+			announce "There was no winner on the Dice Event.",bc_all,0x0ceedb;
+		} else {
+			mapannounce "quiz_02","There's no clear winners yet, let's roll the dice again.",bc_map,0x0ceedb;
+		}
+		.@rounds++;
+	}
+	if(.@rounds >= 5) {
+		mapannounce "quiz_02","There were no winner clear in all of the event. The event is now over.",bc_map,0x0ceedb;
+		.start = false;
+		sleep (worldevent_enabled() ? worldevent_delay(3000) : 3000);
+		mapwarp "quiz_02","prontera",rand(148,163),rand(167,186);
+	}
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnReset:
+	.start = false;
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+}
+
+quiz_02,37,80,3	script	Box 1	HIDDEN_NPC,{
+	warp "quiz_02",rand(33,41),rand(52,73);
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+}
+
+quiz_02,49,80,3	script	Box 2	HIDDEN_NPC,{
+	warp "quiz_02",rand(45,53),rand(52,73);
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+}
+
+quiz_02,61,80,3	script	Box 3	HIDDEN_NPC,{
+	warp "quiz_02",rand(57,65),rand(52,73);
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+}
+
+quiz_02,73,80,3	script	Box 4	HIDDEN_NPC,{
+	warp "quiz_02",rand(69,77),rand(52,73);
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+}
+
+quiz_02,55,90,3	script	Back to Prontera#dice	4_BULLETIN_BOARD2,{
+	warp "prontera",rand(148,163),rand(167,186);
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+}
+
+quiz_02,37,64,3	script	Back#1	4_BULLETIN_BOARD2,{
+	warp "quiz_02",55,76;
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+}
+
+quiz_02,49,64,3	duplicate(Back#1)	Back#2	4_BULLETIN_BOARD2
+quiz_02,61,64,3	duplicate(Back#1)	Back#3	4_BULLETIN_BOARD2
+quiz_02,73,64,3	duplicate(Back#1)	Back#4	4_BULLETIN_BOARD2
+
+// Last Man Standing
+
+-	script	Event_LMS	-1,{
+OnInit:
+	// Mapflags
+	setarray .@mapflag,
+		mf_loadevent,
+		mf_nowarp,
+		mf_nowarpto,
+		mf_noskill,
+		mf_noteleport,
+		mf_nomemo,
+		mf_nosave,
+		mf_noicewall,
+		mf_nobranch,
+		mf_noreturn;
+
+	for ( .@i = 0; .@i < getarraysize(.@mapflag); .@i++)
+		setmapflag "06guild_01", .@mapflag[.@i];
+
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+
+	end;
+
+OnStart:
+	if ( .start ) end;
+	.start = 1;
+	pvpoff "06guild_01";
+	if ( worldevent_enabled() )
+		announce "LMS: Registration is open. Use @eventjoin. Population fills open slots.",0;
+	else
+		announce "LMS: We are going to have a Last Man Standing event.",0;
+	if ( worldevent_enabled() ) end;
+	sleep (worldevent_enabled() ? worldevent_delay(10000) : 10000);
+	announce "LMS: For those who wants to join, use @eventjoin",0;
+	sleep (worldevent_enabled() ? worldevent_delay(10000) : 10000);
+	announce "LMS: After 1 Minute Event will close.",0;
+	sleep (worldevent_enabled() ? worldevent_delay(10000) : 10000);
+	announce "LMS: So please if you want to join. use @eventjoin",0;
+	sleep (worldevent_enabled() ? worldevent_delay(60000) : 60000);
+	announce "LMS: The entry to the event is now closed.",bc_all,0x0ceedb;
+	if ( getmapusers("06guild_01") < 2 ) {
+		announce "LMS: Not enough participants.",bc_all,0x0ceedb;
+		.start = false;
+		if ( worldevent_enabled() && !.start ) worldevent_complete();
+		end;
+	}
+	.start = 2;
+OnRun:
+	.start = 2;
+	sleep (worldevent_enabled() ? worldevent_delay(3500) : 3500);
+	mapannounce "06guild_01","We're about to begin the event.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "06guild_01","The rules are simple.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "06guild_01","Kill everyone in the map.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "06guild_01","Last Man Standing wins!",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2000) : 2000);
+	mapannounce "06guild_01","That's all. Let's begin.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(3000) : 3000);
+	for (.@i = 10; .@i > 0; .@i--) {
+		mapannounce "06guild_01", "LMS: -- "+.@i+" --",bc_map,0x0ceedb;
+		sleep (worldevent_enabled() ? worldevent_delay(1000) : 1000);
+	}
+	if ( worldevent_enabled() ) {
+		worldevent_lms_start();
+		end;
+	}
+	mapannounce "06guild_01", "LMS: Fight! ",bc_map,0x0ceedb;
+	pvpon "06guild_01";
+	.timer = 0;
+	initnpctimer;
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnTimer5000: // check every 5 secs..
+	.timer++;
+	.@size = getmapusers("06guild_01");
+	if ( .@size > 1 && .timer == 6 ) {
+		.timer = 0;
+		mapannounce "06guild_01", "LMS: "+ .@size +" players left..", bc_blue;
+	}
+	else if ( .@size <= 1 )
+		donpcevent strnpcinfo(3)+"::OnEndEvent";
+	setnpctimer 0;
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnEndEvent:
+	stopnpctimer;
+	.start = false;
+	pvpoff "06guild_01";
+	mapannounce "06guild_01", "LMS: Event ended!",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(5000) : 5000);
+	.@size = getmapunits(BL_PC,"06guild_01",.@aid);
+	if ( .@size == 0 ) {
+		announce "LMS: No winners.",0;
+		if ( worldevent_enabled() && !.start ) worldevent_complete();
+		end;
+	}
+	attachrid .@aid;
+	announce strcharinfo(0)+" has won the Last Man Standing Event.",bc_all,0x0ceedb;
+	if ( worldevent_enabled() ) worldevent_reward(); else doevent "Event_Manager::OnDistributeReward";
+	warp "prontera",rand(148,163),rand(167,186);
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnPCDieEvent:
+	if ( .start && strcharinfo(3) == "06guild_01" ) {
+		if ( worldevent_enabled() )
+			dispbottom "LMS: You were eliminated.";
+		warp "prontera",rand(148,163),rand(167,186);
+		if ( worldevent_enabled() ) end;
+		.@size = getmapusers("06guild_01");
+		if ( .@size > 1 )
+			mapannounce "06guild_01", "LMS: "+ .@size +" players left..", bc_blue;
+		else if ( .@size <= 1 )
+			donpcevent strnpcinfo(3)+"::OnEndEvent";
+	}
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnReset:
+	.start = false;
+	stopnpctimer;
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+}
+
+// Novice V Zombie
+
+-	script	Event_NvZ	-1,{
+OnInit:
+	// Mapflags
+	setarray .@mapflag,
+		mf_loadevent,
+		mf_nowarp,
+		mf_nowarpto,
+		mf_noskill,
+		mf_noteleport,
+		mf_nomemo,
+		mf_nosave,
+		mf_noicewall,
+		mf_nobranch,
+		mf_noreturn,
+		mf_nocommand;
+
+	for ( .@i = 0; .@i < getarraysize(.@mapflag); .@i++)
+		setmapflag "quiz_01", .@mapflag[.@i];
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnStart:
+	if ( .start ) end;
+	.start = 1;
+	killmonsterall "quiz_01";
+	announce "NvZ: We are going to have a Novice Vs. Zombie event.",0;
+	if ( worldevent_enabled() ) end;
+	sleep (worldevent_enabled() ? worldevent_delay(10000) : 10000);
+	announce "NvZ: For those who wants to join, use @eventjoin",0;
+	sleep (worldevent_enabled() ? worldevent_delay(10000) : 10000);
+	announce "NvZ: After 1 Minute Event will close.",0;
+	sleep (worldevent_enabled() ? worldevent_delay(10000) : 10000);
+	announce "NvZ: So please if you want to join. use @eventjoin",0;
+	sleep (worldevent_enabled() ? worldevent_delay(60000) : 60000);
+	announce "NvZ: The entry to the event is now closed.",bc_all,0x0ceedb;
+	if ( getmapusers("quiz_01") <= 1 ) {
+		announce "NvZ: Not enough participants.",bc_all,0x0ceedb;
+		.start = false;
+		mapwarp "quiz_01", "prontera", rand(148,163), rand(167,186);
+		if ( worldevent_enabled() && !.start ) worldevent_complete();
+		end;
+	}
+	.start = 2;
+OnRun:
+	.start = 2;
+	sleep (worldevent_enabled() ? worldevent_delay(3500) : 3500);
+	mapannounce "quiz_01","We're about to begin the event.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "quiz_01","The rules are simple.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "quiz_01","Zombies will be spawned in the map.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "quiz_01","and will apear every 20 seconds.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2000) : 2000);
+	mapannounce "quiz_01","Last man surviving wins.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2000) : 2000);
+	mapannounce "quiz_01","That's all. Let's begin.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(3000) : 3000);
+	monster "quiz_01",42,369,"Zombie",1036,4;
+	.nvz_rounds = 0;
+	initnpctimer;
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnTimer20000:
+	.nvz_rounds++;
+	.@population = worldevent_population_alive();
+	.@humans = getmapusers("quiz_01");
+	if ( .nvz_rounds >= 15 || ( worldevent_enabled() && ( !.@humans || ( .@humans == 1 && !.@population ) ) ) ) {
+		stopnpctimer;
+		killmonsterall "quiz_01";
+		.start = false;
+		mapannounce "quiz_01", "NvZ: The event is over.", bc_map, 0x0ceedb;
+		sleep (worldevent_enabled() ? worldevent_delay(3000) : 3000);
+		.@remaining = getmapusers("quiz_01");
+		if ( .@remaining > 0 ) {
+			getmapunits(BL_PC, "quiz_01", .@aid);
+			for ( .@i = 0; .@i < .@remaining; .@i++ ) {
+				attachrid .@aid[.@i];
+				announce strcharinfo(0) + " has survived the Novice v Zombie Event!", bc_all, 0x0ceedb;
+				if ( worldevent_enabled() ) worldevent_reward(); else doevent "Event_Manager::OnDistributeReward";
+			}
+		} else if ( .@population ) {
+			announce "NvZ: Population outlasted the players.", bc_all, 0x0ceedb;
+		} else {
+			announce "NvZ: No survivors. No winner!", bc_all, 0x0ceedb;
+		}
+		mapwarp "quiz_01", "prontera", rand(148,163), rand(167,186);
+		if ( worldevent_enabled() && !.start ) worldevent_complete();
+		end;
+	}
+	monster "quiz_01",42,369,"Zombie",1036,10;
+	setnpctimer 0;
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnPCDieEvent:
+	if ( .start && strcharinfo(3) == "quiz_01" ) {
+		sc_end SC_DECREASEAGI;
+		warp "prontera",rand(148,163),rand(167,186);
+		.@remaining = getmapusers("quiz_01");
+		if ( .@remaining == 1 && !worldevent_population_alive() ) {
+			stopnpctimer;
+			killmonsterall "quiz_01";
+			.start = false;
+			getmapunits(BL_PC,"quiz_01",.@aid);
+			attachrid .@aid[0];
+			announce strcharinfo(0)+" has won the Novice v Zombie Event.",bc_all,0x0ceedb;
+			if ( worldevent_enabled() ) worldevent_reward(); else doevent "Event_Manager::OnDistributeReward";
+			warp "prontera",rand(148,163),rand(167,186);
+		} else if ( .@remaining == 0 ) {
+			stopnpctimer;
+			killmonsterall "quiz_01";
+			.start = false;
+			if ( worldevent_population_alive() )
+				announce "NvZ: Population outlasted the players.", bc_all, 0x0ceedb;
+			else
+				announce "NvZ: All players have died. No winner!",bc_all,0x0ceedb;
+		}
+	}
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnReset:
+	.start = false;
+	stopnpctimer;
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+}
+
+// Poring Catcher
+
+-	script	Poring_Catcher	-1,{
+OnInit:
+	// Mapflags
+	setarray .@mapflag,
+		mf_loadevent,
+		mf_nowarp,
+		mf_nowarpto,
+		mf_noskill,
+		mf_noloot,
+		mf_noteleport,
+		mf_nomemo,
+		mf_nosave,
+		mf_noicewall,
+		mf_nobranch,
+		mf_noreturn;
+
+	for ( .@i = 0; .@i < getarraysize(.@mapflag); .@i++)
+		setmapflag "poring_w01", .@mapflag[.@i];
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnStart:
+	if ( .start ) end;
+	.start = 1;
+	announce "Poring Catcher: We are going to have a Poring Catcher event.",0;
+	if ( worldevent_enabled() ) end;
+	sleep (worldevent_enabled() ? worldevent_delay(10000) : 10000);
+	announce "Poring Catcher: For those who wants to join, use @eventjoin",0;
+	sleep (worldevent_enabled() ? worldevent_delay(10000) : 10000);
+	announce "Poring Catcher: After 1 Minute Event will close.",0;
+	sleep (worldevent_enabled() ? worldevent_delay(10000) : 10000);
+	announce "Poring Catcher: So please if you want to join. use @eventjoin",0;
+	sleep (worldevent_enabled() ? worldevent_delay(60000) : 60000);
+	announce "Poring Catcher: The entry to the event is now closed.",bc_all,0x0ceedb;
+	.start = 2;
+OnRun:
+	.start = 2;
+	sleep (worldevent_enabled() ? worldevent_delay(3500) : 3500);
+	if( !getmapusers("poring_w01") ) {
+		announce "Poring Catcher: Not enough participants in the Event.",bc_all,0x0ceedb;
+		sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+		announce "Poring Catcher: Event will be halted.",bc_all,0x0ceedb;
+		.start = false;
+		if ( worldevent_enabled() && !.start ) worldevent_complete();
+		end;
+	}
+	.pc_done = false;
+	mapannounce "poring_w01","We're about to begin the event.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "poring_w01","The rules are simple.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "poring_w01","In a few seconds I'm going to spawn tons of porings..",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "poring_w01","..All you need to do is kill the Poring with the right name..",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "poring_w01","..Which would be Poring.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2000) : 2000);
+	mapannounce "poring_w01","If you kill the wrong one, you're out!",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2000) : 2000);
+	mapannounce "poring_w01","That's all. Let's begin.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(3000) : 3000);
+	areamonster "poring_w01",84,119,124,90,"Poring",1002,1,strnpcinfo(0)+"::OnMobKilledWin";
+	areamonster "poring_w01",84,119,124,90,"Poking",1002,3*getmapusers("poring_w01"),strnpcinfo(0)+"::OnMobKilled";
+	areamonster "poring_w01",84,119,124,90,"Poiring",1002,3*getmapusers("poring_w01"),strnpcinfo(0)+"::OnMobKilled";
+	areamonster "poring_w01",84,119,124,90,"Poling",1002,3*getmapusers("poring_w01"),strnpcinfo(0)+"::OnMobKilled";
+	areamonster "poring_w01",84,119,124,90,"Porng",1002,3*getmapusers("poring_w01"),strnpcinfo(0)+"::OnMobKilled";
+	areamonster "poring_w01",84,119,124,90,"pH0ur1n6",1002,3*getmapusers("poring_w01"),strnpcinfo(0)+"::OnMobKilled";
+	areamonster "poring_w01",84,119,124,90,"P0ring",1002,3*getmapusers("poring_w01"),strnpcinfo(0)+"::OnMobKilled";
+	areamonster "poring_w01",84,119,124,90,"Porong",1002,3*getmapusers("poring_w01"),strnpcinfo(0)+"::OnMobKilled";
+	areamonster "poring_w01",84,119,124,90,"Powing",1002,3*getmapusers("poring_w01"),strnpcinfo(0)+"::OnMobKilled";
+	areamonster "poring_w01",84,119,124,90,"Poriing",1002,3*getmapusers("poring_w01"),strnpcinfo(0)+"::OnMobKilled";
+	areamonster "poring_w01",84,119,124,90,"Boring",1002,3*getmapusers("poring_w01"),strnpcinfo(0)+"::OnMobKilled";
+	areamonster "poring_w01",84,119,124,90,"Lolwut!?",1002,3*getmapusers("poring_w01"),strnpcinfo(0)+"::OnMobKilled";
+	areamonster "poring_w01",84,119,124,90,"Kill me to win!",1002,3*getmapusers("poring_w01"),strnpcinfo(0)+"::OnMobKilled";
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnMobKilled:
+	if ( .pc_done ) end;
+	dispbottom "You killed the wrong Poring! Yerrrrrrrrrrrr out!";
+	warp "prontera",rand(148,163),rand(167,186);
+	sleep (worldevent_enabled() ? worldevent_delay(5000) : 5000);
+	if ( !getmapusers("poring_w01") ) {
+		.pc_done = true;
+		.start = false;
+		killmonsterall "poring_w01";
+		announce "Poring Catcher: No one won the Poring Catcher Event!.",bc_all,0x0ceedb;
+	}
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnMobKilledWin:
+	if ( .pc_done ) end;
+	.pc_done = true;
+	announce strcharinfo(0)+" won the Poring Catcher Event!",bc_all,0xFF7F50;
+	if ( worldevent_enabled() ) worldevent_reward(); else doevent "Event_Manager::OnDistributeReward";
+	killmonsterall "poring_w01";
+	sleep (worldevent_enabled() ? worldevent_delay(5000) : 5000);
+	mapwarp "poring_w01","prontera",rand(148,163),rand(167,186);
+	.start = false;
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnReset:
+	.start = false;
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+}
+
+poring_w01,105,123,3	script	Back to Prontera	4_BULLETIN_BOARD2,{
+	warp "prontera",rand(148,163),rand(167,186);
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+}
+
+// Poring Hunter https://rathena.org/board/topic/121969-rporing-hunter-event/#comment-370418
+
+-	script	Poring_Hunter	FAKE_NPC,{
+OnInit:
+	// Event duration default: 3 mins.
+	.duration = 3;
+
+	// Note : spawn counts would be multiplied by number of participants. ( count * player count )
+	// if you dont want it, remove the calculation below.
+	.count[0] = 20; // poring count
+	.count[1] = 10; // drops count
+	.count[2] = 15; // poporing count
+
+	// Mapflags
+	setarray .@mapflag,
+		mf_loadevent,
+		mf_nowarp,
+		mf_nowarpto,
+		mf_noskill,
+		mf_noloot,
+		mf_noteleport,
+		mf_nomemo,
+		mf_nosave,
+		mf_noicewall,
+		mf_nobranch,
+		mf_noreturn,
+		mf_nocommand;
+
+	for ( .@i = 0; .@i < getarraysize(.@mapflag); .@i++)
+		setmapflag "pvp_n_1-2", .@mapflag[.@i];
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnStart:
+	if ( .start ) end;
+	pvpoff "pvp_n_1-2";
+	killmonsterall "pvp_n_1-2";
+	.start = 1;
+	.most_points = 0;
+	deletearray .win_aid;
+	deletearray .win_name$;
+	.cur_time = 0;
+	announce "Poring Hunter: We are going to have a Poring Hunter event.",0;
+	if ( worldevent_enabled() ) end;
+	sleep (worldevent_enabled() ? worldevent_delay(10000) : 10000);
+	announce "Poring Hunter: For those who wants to join, use @eventjoin",0;
+	sleep (worldevent_enabled() ? worldevent_delay(10000) : 10000);
+	announce "Poring Hunter: After 1 Minute Event will close.",0;
+	sleep (worldevent_enabled() ? worldevent_delay(10000) : 10000);
+	announce "Poring Hunter: So please if you want to join. use @eventjoin",0;
+	sleep (worldevent_enabled() ? worldevent_delay(60000) : 60000);
+	announce "Poring Hunter: The entry to the event is now closed.",bc_all,0x0ceedb;
+	.@player = getmapusers("pvp_n_1-2");
+	if ( .@player < 2 ) {
+		announce "Poring Hunter : Not enough participants.", bc_all,0x0ceedb;
+		goto OnEnd;
+		if ( worldevent_enabled() && !.start ) worldevent_complete();
+		end;
+	}
+	announce "Poring Hunter : The portal for the event has been closed, the event has started, good luck to all players!", bc_all;
+	.start = 2;
+OnRun:
+	.start = 2;
+	.@player = getmapusers("pvp_n_1-2");
+	mapannounce "pvp_n_1-2","We're about to begin the event.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "pvp_n_1-2","Porings grant 1 point when killed, Drops 5 points, Poporings -10 points.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "pvp_n_1-2","You will have "+.duration+" minutes to get as many points as possible.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "pvp_n_1-2","The Player who gets the most points within the time alloted will be the winner of the event.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2500) : 2500);
+	mapannounce "pvp_n_1-2","That's all. Let's begin.",bc_map,0x0ceedb;
+	sleep (worldevent_enabled() ? worldevent_delay(2000) : 2000);
+	// NOTE : if you wish not to multiply the spawn to participants, remove < *.@player > on all mob spawns.
+	monster "pvp_n_1-2", 0, 0, "Poring", 1002, .count[0]*.@player, strnpcinfo(0)+"::OnKillPoring";
+	monster "pvp_n_1-2", 0, 0, "Drops", 1113, .count[1]*.@player, strnpcinfo(0)+"::OnKillDrops";
+	monster "pvp_n_1-2", 0, 0, "Poporing", 1031, .count[2]*.@player, strnpcinfo(0)+"::OnKillPoporing";
+	initnpctimer;
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnKillPoring: callsub OnKillMob, 1002, "Poring", "OnKillPoring", 1;
+OnKillDrops: callsub OnKillMob, 1113, "Drops", "OnKillDrops", 5;
+OnKillPoporing: callsub OnKillMob, 1031, "Poporing", "OnKillPoporing", -10;
+OnKillMob:
+	.@mobid = getarg(0);
+	.@name$ = getarg(1);
+	.@event$ = getarg(2);
+	.@val = getarg(3);
+	@phunter_points += .@val;
+	monster "pvp_n_1-2",0,0,.@name$,.@mobid,1,strnpcinfo(0)+"::"+.@event$;
+	dispbottom "You have "+ @phunter_points +" Point(s).";
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnTimer60000:
+	.cur_time++;
+	if ( .cur_time < .duration ) {
+		mapannounce "pvp_n_1-2", "You have "+( .duration - .cur_time )+" min(s) left.", bc_blue|bc_map;
+		setnpctimer 0;
+		if ( worldevent_enabled() && !.start ) worldevent_complete();
+		end;
+	}
+	stopnpctimer;
+	killmonsterall "pvp_n_1-2";
+	.@count = getmapunits(BL_PC,"pvp_n_1-2",.@aid[0]);
+	freeloop(true);
+	for ( .@i = 0; .@i < .@count; .@i++ ) {
+		attachrid(.@aid[.@i]);
+		if ( @phunter_points > .most_points ) {
+			deletearray .win_aid;
+			deletearray .win_name$;
+			.most_points = @phunter_points;
+			.win_aid[0] = getcharid(3);
+			.win_name$[0] = strcharinfo(0);
+		} else if ( @phunter_points == .most_points && @phunter_points > 0 ) {
+			.win_aid[getarraysize(.win_aid)] = getcharid(3);
+			.win_name$[getarraysize(.win_name$)] = strcharinfo(0);
+		}
+		detachrid;
+	}
+	freeloop(false);
+	.@size = getarraysize(.win_aid);
+	.@population_score = worldevent_enabled() ? worldevent_population_score() : 0;
+	if ( .@population_score > .most_points ) {
+		announce "Poring Hunter: Population wins with " + .@population_score + " points.", bc_all, 0xFF7F50;
+		.@size = 0;
+	} else if ( .@size > 1 )
+		announce "Poring Hunter : The event is over, and we have "+.@size+" winners having "+.most_points+" points each! Congratulations!", bc_all,0xFF7F50;
+	else if ( .@size == 1 )
+		announce "Poring Hunter : The event is over, and the winner is ["+.win_name$+"] with "+.most_points+" points! Congratulations!", bc_all,0xFF7F50;
+	else
+		announce "Poring Hunter : The event is over, and there are no winners.", bc_all,0x0ceedb;
+	if ( .@size ) {
+		for ( .@i = 0; .@i < .@size; .@i++ ) {
+			attachrid(.win_aid[.@i]);
+			if ( worldevent_enabled() )
+				worldevent_reward();
+			else {
+				doevent "Event_Manager::OnDistributeReward";
+				dispbottom "Here is your reward from Poring Hunter event.";
+			}
+			detachrid;
+		}
+	}
+	OnEnd:
+	mapannounce "pvp_n_1-2", "Warping out in few sec..", bc_blue|bc_map;
+	.most_points = .start = false;
+	deletearray .win_aid;
+	deletearray .win_name$;
+	sleep (worldevent_enabled() ? worldevent_delay(5000) : 5000);
+	mapwarp "pvp_n_1-2","prontera",rand(148,163),rand(167,186);
+	pvpon "pvp_n_1-2";
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+
+OnReset:
+	.start = false;
+	stopnpctimer;
+	if ( worldevent_enabled() && !.start ) worldevent_complete();
+	end;
+}
+
+// -- Usable: HP/SP Increase Potions, Battle Manuals, Convex Mirror, Gym Pass, Kafra Buff Foods
+prontera,0,0,0	pointshop	EventPoints Usable::EVENT_POINTS_USABLE	456,#EVENT_POINTS,12209:5,14592:8,12208:8,12210:20,7776:20,12202:30,12203:30,12204:30,12205:30,12206:30,12207:30
+
+// -- Event Points Exchange NPC
+morocc,168,105,5	script	[ Event Shop ]#EVENT_POINTS	4_F_JOB_BLACKSMITH,{
+	mes "[Hourly Points Shop]";
+	mes "What would you like to browse?";
+	next;
+	switch( select( "Usable Items", "Close" ) ) {
+		case 1:
+			close2;
+			callshop "EVENT_POINTS_USABLE", 1;
+			end;
+		case 2:
+			close;
+	}
+
+OnInit:
+	setunittitle( getnpcid(0), "Darin Adoldery" );
+	questinfo QTYPE_CLICKME;
+	initnpctimer;
+	end;
+
+OnTimer1000:
+	showscript "Darin Adoldery : You can exchange your event points here!", getnpcid(0), AREA;
+	initnpctimer;
+}
+
+// Shared frontend only; arena execution is fenced on the configured host.
+-	script	World_Event_UI	FAKE_NPC,{
+OnStart:
+	.@type = select("Bombring:Dice:LMS:Poring Catcher:NvZ:Poring Hunter");
+	if ( !worldevent_admin(.@type, 0) )
+		dispbottom "[Event Manager] Synchronizing or another request is pending.";
+	end;
+OnReset:
+	if ( !worldevent_admin(1, 1) )
+		dispbottom "[Event Manager] Reset unavailable.";
+	end;
+OnJoin:
+	if ( worldevent_phase() != 1 ) {
+		dispbottom "[Event Manager] Entry is closed.";
+		end;
+	}
+	mes "[Event Manager]";
+	if ( worldevent_type() == 3 )
+		mes "Join LMS? Population fills open slots. Rewards require at least two players at registration close.";
+	else if ( worldevent_type() == 5 || worldevent_type() == 6 )
+		mes "Join the open event? Population fills open slots. Rewards require at least two players at registration close.";
+	else
+		mes "Join the open event? Population can fill open slots.";
+	next;
+	if ( select("Join:Cancel") == 1 && !worldevent_join(worldevent_type()) )
+		dispbottom "[Event Manager] Entry unavailable. NvZ needs a level 1 Novice; NvZ/Hunter need empty inventory.";
+	close;
+OnPCLoadMapEvent:
+	worldevent_arrived;
+	end;
+OnCleanup:
+	killmonsterall "quiz_02";
+	killmonsterall "quiz_01";
+	killmonsterall "06guild_01";
+	killmonsterall "poring_w01";
+	killmonsterall "pvp_n_1-2";
+	mapwarp "quiz_02", "prontera", 150, 150;
+	mapwarp "quiz_01", "prontera", 150, 150;
+	mapwarp "06guild_01", "prontera", 150, 150;
+	mapwarp "poring_w01", "prontera", 150, 150;
+	mapwarp "pvp_n_1-2", "prontera", 150, 150;
+	end;
+}

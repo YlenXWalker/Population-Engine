@@ -4,6 +4,8 @@
 #include "party.hpp"
 
 #include <cstdlib>
+#include <memory>
+#include <unordered_map>
 
 #include <common/cbasetypes.hpp>
 #include <common/malloc.hpp>
@@ -31,6 +33,7 @@
 #include "trade.hpp"
 
 static DBMap* party_db; // int32 party_id -> struct party_data* (releases data)
+static std::unordered_map<int32, std::unique_ptr<party_data>> local_parties;
 static DBMap* party_booking_db; // uint32 char_id -> struct party_booking_ad_info* (releases data) // Party Booking [Spiria]
 static unsigned long party_booking_nextid = 1;
 
@@ -53,11 +56,11 @@ static void party_fill_member( struct party_member& member, map_session_data& sd
 }
 
 // Population members live only in this map server. Never create fake char rows.
-bool party_add_population_member(map_session_data& owner, map_session_data& bot) {
+bool party_add_population_member(map_session_data& owner, map_session_data& bot, bool require_leader) {
 	auto* p = party_search(owner.status.party_id);
 	if (!p) return false;
-	int leader = party_getmemberid(p, &owner);
-	if (leader < 0 || !p->party.member[leader].leader) return false;
+	const int member = party_getmemberid(p, &owner);
+	if (member < 0 || (require_leader && !p->party.member[member].leader)) return false;
 	for (int i = 0; i < MAX_PARTY; ++i) {
 		if (p->party.member[i].account_id) continue;
 		party_fill_member(p->party.member[i], bot, 0);
@@ -126,6 +129,7 @@ static TBL_PC* party_sd_check(int32 party_id, uint32 account_id, uint32 char_id)
  *------------------------------------------*/
 void do_final_party(void)
 {
+	local_parties.clear();
 	party_db->destroy(party_db,nullptr);
 	party_booking_db->destroy(party_booking_db,nullptr); // Party Booking [Spiria]
 }
@@ -143,7 +147,43 @@ struct party_data* party_search(int32 party_id)
 {
 	if(!party_id)
 		return nullptr;
-	return (struct party_data*)idb_get(party_db,party_id);
+	if (auto* party = static_cast<party_data*>(idb_get(party_db, party_id)))
+		return party;
+	const auto it = local_parties.find(party_id);
+	return it == local_parties.end() ? nullptr : it->second.get();
+}
+
+party_data* party_create_local(int32 party_id, const char* name) {
+	if (party_id <= 0 || idb_get(party_db, party_id) || local_parties.count(party_id))
+		return nullptr;
+	auto party = std::make_unique<party_data>();
+	party->party.party_id = party_id;
+	safestrncpy(party->party.name, name, sizeof(party->party.name));
+	auto* record = party.get();
+	local_parties.emplace(party_id, std::move(party));
+	return record;
+}
+
+void party_set_local_member(party_data& party, int32 slot, map_session_data* sd) {
+	if (slot < 0 || slot >= MAX_PARTY)
+		return;
+	party.data[slot] = {};
+	party.party.member[slot] = {};
+	if (sd) {
+		party_fill_member(party.party.member[slot], *sd, slot == 0);
+		party.data[slot] = { sd, sd->battle_status.hp, static_cast<uint16>(sd->x), static_cast<uint16>(sd->y) };
+	}
+	party.party.count = 0;
+	for (const auto& member : party.party.member)
+		party.party.count += member.online;
+}
+
+void party_remove_local(const party_data* party) {
+	if (!party)
+		return;
+	const auto it = local_parties.find(party->party.party_id);
+	if (it != local_parties.end() && it->second.get() == party)
+		local_parties.erase(it);
 }
 
 /// Party data lookup using party name.
@@ -858,6 +898,7 @@ int32 party_member_withdraw(int32 party_id, uint32 account_id, uint32 char_id, c
 			pc_delitem(sd,idxlist[i],sd->inventory.u.items_inventory[idxlist[i]].amount,0,1,LOG_TYPE_BOUND_REMOVAL);
 #endif
 
+		population_engine_companion_on_party_leave(*sd, party_id);
 		sd->status.party_id = 0;
 		clif_name_area(sd); //Update name display [Skotlex]
 		//TODO: hp bars should be cleared too
@@ -892,6 +933,7 @@ int32 party_broken(int32 party_id)
 	for( i = 0; i < MAX_PARTY; i++ ) {
 		if( p->data[i].sd != nullptr ) {
 			clif_party_withdraw( *p->data[i].sd, p->party.member[i].account_id, p->party.member[i].name, PARTY_MEMBER_WITHDRAW_EXPEL, SELF );
+			population_engine_companion_on_party_leave(*p->data[i].sd, party_id);
 			p->data[i].sd->status.party_id=0;
 		}
 	}

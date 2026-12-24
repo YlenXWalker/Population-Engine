@@ -287,6 +287,10 @@ te_aldecas4,108,210,0	warp	aldeg-4-14_aldeg-4-4#te	1,1,te_aldecas4,186,92
 // aldeg-4-15
 te_aldecas4,132,231,0	script	aldeg-4-15_aldeg-4-#te	WARPNPC,1,1,{
 OnTouch:
+	if (population_siege_fighter()) {
+		warp "te_aldecas4",14,196;
+		end;
+	}
 	.@aldeg4 = rand(1,5);
 	if (.@aldeg4 == 1)
 		warp "te_aldecas4",152,210;

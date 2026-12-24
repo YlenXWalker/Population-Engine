@@ -618,10 +618,8 @@ function	script	F_BG_Badge	{
 	if (VIP_SCRIPT && vip_status(VIP_STATUS_ACTIVE))
 		set .@amount, .@amount+2;
 
-	set .@medal_gap, 500 - countitem(.@badge);
-	if (.@medal_gap >= .@amount)
+	.@amount = min(.@amount,500 - countitem(.@badge));
+	if (.@amount > 0)
 		getitem .@badge,.@amount;
-	else
-		getitem .@badge,.@medal_gap;
 	return;
 }

@@ -48,10 +48,13 @@ OnRecvCastle2:
 
 OnAgitStart2:
 	if (strnpcinfo(2) == "template") end;
-	if (agitcheck2()) {
+	if (woe_se_castle_active(strnpcinfo(2))) {
 		maprespawnguildid strnpcinfo(2),getcastledata(strnpcinfo(2),CD_GUILD_ID),2;
 		gvgon strnpcinfo(2);
 		donpcevent strnpcinfo(0)+"::OnStart";
+		.@population$ = "PopulationSE#"+strnpcinfo(2);
+		if (getnpcid(0,.@population$))
+			donpcevent .@population$+"::OnCastleStart";
 	}
 	else for(set .@i,0; .@i<4; set .@i,.@i+1)
 		donpcevent "RL"+.@i+"#"+strnpcinfo(2)+"::OnDisable";
@@ -60,12 +63,27 @@ OnAgitStart2:
 OnAgitEnd2:
 	if (strnpcinfo(2) == "template") end;
 	gvgoff strnpcinfo(2);
+	.@population$ = "PopulationSE#"+strnpcinfo(2);
+	if (getnpcid(0,.@population$))
+		donpcevent .@population$+"::OnCastleEnd";
 	if (getcastledata(strnpcinfo(2),CD_GUILD_ID)) {
 		set .@str$,substr(strnpcinfo(2),0,1)+substr(strnpcinfo(2),8,9);
 		killmonster strnpcinfo(2),"Steward#"+.@str$+"::OnStartArena";
 		donpcevent strnpcinfo(0)+"::OnReset";
 		donpcevent "Steward#"+.@str$+"::OnStop";
 	}
+	end;
+
+OnScopedReload:
+	.@map$ = strnpcinfo(2);
+	if (!woe_se_castle_active(.@map$) || !getcastledata(.@map$,CD_GUILD_ID))
+		end;
+	for (.@i = 1; .@i < 4; ++.@i)
+		donpcevent "RL"+.@i+"#"+.@map$+"::OnScopedReload";
+	.@castle$ = substr(.@map$,0,1)+substr(.@map$,8,9);
+	// The delayed post-capture event may have been unloaded before it respawned the Emperium.
+	if (!mobcount(.@map$,"Steward#"+.@castle$+"::OnStartArena"))
+		donpcevent strnpcinfo(0)+"::OnChange";
 	end;
 
 OnGuildBreak:
@@ -120,7 +138,7 @@ OnReset:
 		donpcevent "Control Device0"+.@i+"#"+.@str$+"::OnDisable";
 	for(set .@i,0; .@i<4; set .@i,.@i+1)
 		donpcevent "RL"+.@i+"#"+strnpcinfo(2)+"::OnDisable";
-	if (agitcheck2())
+	if (woe_se_castle_active(strnpcinfo(2)))
 		setarray getd("$agit_"+substr(strnpcinfo(2),0,1)+substr(strnpcinfo(2),8,9)+"[0]"),0,0,1,1,1,0;
 	end;
 
@@ -627,7 +645,7 @@ OnStartArena:
 	donpcevent "Manager#"+strnpcinfo(4)+"::OnRecvCastle2";
 	donpcevent "::OnRecvCastle"+strnpcinfo(2);
 	sleep 10000;
-	if (agitcheck2()) {
+	if (woe_se_castle_active(strnpcinfo(4))) {
 		donpcevent "Manager#"+strnpcinfo(4)+"::OnChange";
 		mapannounce strnpcinfo(4),"Rebuild this stronghold's Guardian Stones and Fortress Gates to secure your guild's new aquisition!",bc_map,"0x00FF00",FW_NORMAL,20,0,40;
 	}
@@ -657,7 +675,7 @@ OnStartArena:
 			close;
 		}
 		else {
-			if (!agitcheck2()) {
+			if (!woe_se_castle_active(strnpcinfo(4))) {
 				mes .@n$;
 				mes "I am "+strnpcinfo(1)+", guardian of";
 				mes "this stronghold. For now,";
@@ -1035,7 +1053,7 @@ OnInit:
 					close;
 				}
 				else {
-					if (!agitcheck2()) {
+					if (!woe_se_castle_active(strnpcinfo(4))) {
 						mes "^3355FFIt is impossible to";
 						mes "rebuild the Guardian";
 						mes "Stone because the";
@@ -1281,7 +1299,7 @@ OnEnable:
 					mes "you're just about done";
 					mes "with repairing the gate.^000000";
 					next;
-					if (!agitcheck2()) {
+					if (!woe_se_castle_active(strnpcinfo(4))) {
 						mes "^3355FFUnfortunately, the Fortress";
 						mes "Gate can't be reconstructed:";
 						mes "the Emperium is no longer here.^000000";
@@ -1697,6 +1715,13 @@ OnBarrierDestroyed:
 		mapannounce strnpcinfo(2),"The "+.@count$[.@num-1]+" Fortress Gate is destroyed.",bc_map,"0x00ff00";
 		delwall .@var$+"_"+strnpcinfo(1);
 	}
+	end;
+
+OnScopedReload:
+	.@map$ = strnpcinfo(2);
+	.@num = atoi(charat(strnpcinfo(1),2));
+	// NPC variables reset on reload. Recount the barricades kept by the map server.
+	setd ".MyMobCount_"+.@num+.@map$,mobcount(.@map$,strnpcinfo(0)+"::OnBarrierDestroyed");
 	end;
 
 OnDisable:

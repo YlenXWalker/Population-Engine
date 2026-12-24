@@ -25,6 +25,7 @@
 
 #include "achievement.hpp"
 #include "battle.hpp"
+#include "battleground.hpp"
 #include "clif.hpp"
 #include "elemental.hpp"
 #include "guild.hpp"
@@ -39,7 +40,9 @@
 #include "path.hpp"
 #include "pc.hpp"
 #include "pet.hpp"
+#include "population_engine.hpp"
 #include "quest.hpp"
+#include "world_event.hpp"
 
 using namespace rathena;
 
@@ -483,6 +486,7 @@ mob_data* mob_spawn_dataset(struct spawn_data *data)
 		md->special_state.size = data->state.size;
 	if (data->eventname[0] && strlen(data->eventname) >= 4)
 		safestrncpy(md->npc_event, data->eventname, EVENT_NAME_LENGTH);
+	md->world_event_run = chrif_event_mob_run( md->npc_event, md->m );
 	if(status_has_mode(&md->db->status,MD_LOOTER))
 		md->lootitems = (struct s_mob_lootitem *)aCalloc(LOOTITEM_SIZE,sizeof(struct s_mob_lootitem));
 	md->spawn_timer = INVALID_TIMER;
@@ -2348,6 +2352,9 @@ static int32 mob_ai_sub_hard_timer(block_list *bl,va_list ap)
 static int32 mob_ai_sub_foreachclient(map_session_data *sd,va_list ap)
 {
 	t_tick tick=va_arg(ap,t_tick);
+	if (IS_POPULATION_ENGINE_ACCOUNT_ID(sd->status.account_id) &&
+		(!sd->pop.last_combat_tick || DIFF_TICK(tick, sd->pop.last_combat_tick) > 1000))
+		return 0;
 	map_foreachinallrange(mob_ai_sub_hard_timer,sd, AREA_SIZE+ACTIVE_AI_RANGE, BL_MOB, sd->status.char_id, tick);
 
 	return 0;
@@ -3590,17 +3597,20 @@ int32 mob_dead(mob_data *md, block_list *src, int32 type)
 		}
 
 		if( md->npc_event[0] && !md->state.npc_killmonster ) {
-			if( sd && battle_config.mob_npc_event_type ) {
+			auto* event_player = sd && battle_config.mob_npc_event_type ? sd : first_sd;
+			if( bg_population_objective_event( sd, *md ) || population_siege_objective_event( event_player, *md ) ) {
+				// Clientless fighters dispatch the native objective event without a player RID.
+			} else if( sd && battle_config.mob_npc_event_type ) {
 				pc_setparam(sd, SP_KILLEDGID, md->id);
 				pc_setparam(sd, SP_KILLEDRID, md->mob_id);
 				pc_setparam(sd, SP_KILLERRID, sd->id);
-				npc_event(sd,md->npc_event,0);
+				npc_event(sd,md->npc_event,0,md->world_event_run);
 			} else if( first_sd != nullptr ) {
 				pc_setparam(first_sd, SP_KILLEDGID, md->id);
 				pc_setparam(first_sd, SP_KILLEDRID, md->mob_id);
 				pc_setparam(first_sd, SP_KILLERRID, sd?sd->id:0);
-				npc_event(first_sd,md->npc_event,0);
-			} else
+				npc_event(first_sd,md->npc_event,0,md->world_event_run);
+			} else if( chrif_event_script_allowed( md->world_event_run ) )
 				npc_event_do(md->npc_event);
 		} else if( first_sd != nullptr && !md->state.npc_killmonster ) {
 			pc_setparam(first_sd, SP_KILLEDGID, md->id);

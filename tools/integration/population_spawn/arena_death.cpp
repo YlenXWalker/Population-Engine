@@ -5,7 +5,11 @@ struct map_session_data {
 	int id = 95000001, respawn_tid = INVALID_TIMER;
 	bool mortal = true;
 	struct { char name[24] = "Arena fighter"; } status;
-	struct { int arena_team = 1, respawn_timer = INVALID_TIMER; bool arena_eliminated = false; } pop;
+	struct {
+		int arena_team = 1, respawn_timer = INVALID_TIMER;
+		bool arena_eliminated = false, siege_fighter = false;
+		uint64_t event_run = 0;
+	} pop;
 };
 using TimerFunc = int (*)(int, t_tick, int, intptr_t);
 int population_engine_respawn_shell_timer(int, t_tick, int, intptr_t) { return 0; }
@@ -29,6 +33,10 @@ int main() {
 	population_engine_on_shell_death(&sd);
 	CHECK(added == 0 && deleted == 2 && sd.pop.respawn_timer == INVALID_TIMER && sd.respawn_tid == INVALID_TIMER);
 	sd.pop.arena_team = 0; sd.pop.arena_eliminated = false;
+	sd.pop.siege_fighter = true;
+	population_engine_on_shell_death(&sd);
+	CHECK(added == 0 && sd.pop.respawn_timer == INVALID_TIMER);
+	sd.pop.siege_fighter = false;
 	population_engine_on_shell_death(&sd);
 	CHECK(added == 1 && sd.pop.respawn_timer == 10 && !sd.pop.arena_eliminated);
 	sd.mortal = false;

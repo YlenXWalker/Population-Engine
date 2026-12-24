@@ -63,6 +63,7 @@
 #include "population_engine.hpp"
 #include "quest.hpp"
 #include "storage.hpp"
+#include "world_event.hpp"
 
 using namespace rathena;
 
@@ -3623,7 +3624,7 @@ void script_free_code(struct script_code* code)
 /// @param rid Who is running the script (attached player)
 /// @param oid Where the code is being run (npc 'object')
 /// @return Script state
-struct script_state* script_alloc_state(struct script_code* rootscript, int32 pos, int32 rid, int32 oid)
+struct script_state* script_alloc_state(struct script_code* rootscript, int32 pos, int32 rid, int32 oid, uint64 event_run)
 {
 	struct script_state* st;
 
@@ -3640,6 +3641,7 @@ struct script_state* script_alloc_state(struct script_code* rootscript, int32 po
 	st->pos = pos;
 	st->rid = rid;
 	st->oid = oid;
+	st->world_event_run = chrif_event_script_begin( oid, pos, rid, event_run );
 	st->sleep.timer = INVALID_TIMER;
 	st->npc_item_flag = battle_config.item_enabled_npc;
 	
@@ -3667,6 +3669,8 @@ struct script_state* script_alloc_state(struct script_code* rootscript, int32 po
 /// @param st Script state
 void script_free_state(struct script_state* st)
 {
+	chrif_event_script_end( st->world_event_run );
+	st->world_event_run = 0;
 	if (idb_exists(st_db, st->id)) {
 		map_session_data *sd = st->rid ? map_id2sd(st->rid) : nullptr;
 
@@ -4184,7 +4188,7 @@ int32 run_func(struct script_state *st)
 /*==========================================
  * script execution
  *------------------------------------------*/
-void run_script(struct script_code *rootscript, int32 pos, int32 rid, int32 oid)
+void run_script(struct script_code *rootscript, int32 pos, int32 rid, int32 oid, uint64 event_run)
 {
 	struct script_state *st;
 
@@ -4194,7 +4198,7 @@ void run_script(struct script_code *rootscript, int32 pos, int32 rid, int32 oid)
 	// TODO In jAthena, this function can take over the pending script in the player. [FlavioJS]
 	//      It is unclear how that can be triggered, so it needs the be traced/checked in more detail.
 	// NOTE At the time of this change, this function wasn't capable of taking over the script state because st->scriptroot was never set.
-	st = script_alloc_state(rootscript, pos, rid, oid);
+	st = script_alloc_state(rootscript, pos, rid, oid, event_run);
 	run_script_main(st);
 }
 
@@ -4382,6 +4386,8 @@ void run_script_main(struct script_state *st)
 	struct script_stack *stack = st->stack;
 
 	script_attach_state(st);
+	if( !chrif_event_script_allowed( st->world_event_run ) )
+		st->state = END;
 
 	if(st->state == RERUNLINE) {
 		run_func(st);
@@ -4391,6 +4397,10 @@ void run_script_main(struct script_state *st)
 		st->state = RUN;
 
 	while(st->state == RUN) {
+		if( !chrif_event_script_allowed( st->world_event_run ) ) {
+			st->state = END;
+			break;
+		}
 		enum c_op c = get_com(st->script->script_buf,&st->pos);
 		switch(c){
 		case C_EOL:
@@ -12153,7 +12163,7 @@ BUILDIN_FUNC(getmapusers)
 		script_pushint(st,-1);
 		return SCRIPT_CMD_SUCCESS;
 	}
-	script_pushint(st,map_getmapdata(m)->users);
+	script_pushint( st, st->world_event_run && st->world_event_run < UINT64_MAX - 1 ? chrif_event_count( m ) : map_getmapdata( m )->users );
 	return SCRIPT_CMD_SUCCESS;
 }
 /*==========================================
@@ -12260,6 +12270,9 @@ BUILDIN_FUNC(getunits)
 	struct s_mapiterator *iter = mapit_alloc(MAPIT_NORMAL, bl_type(type));
 	for (bl = (block_list*)mapit_first(iter); mapit_exists(iter); bl = (block_list*)mapit_next(iter))
 	{
+		if( st->world_event_run && st->world_event_run < UINT64_MAX - 1 && bl->type == BL_PC &&
+			!chrif_event_is_member( *static_cast<map_session_data*>( bl ), st->world_event_run ) )
+			continue;
 		if (m == -1 || (m == bl->m && !x0 && !y0 && !x1 && !y1) || (bl->m == m && (bl->x >= x0 && bl->y >= y0) && (bl->x <= x1 && bl->y <= y1)))
 		{
 			if( data ){
@@ -21544,8 +21557,10 @@ BUILDIN_FUNC(bg_get_data)
 			script_pushint(st, bg->members.size());
 			break;
 		case 1:
-			for (const auto &member : bg->members)
-				mapreg_setreg(reference_uid(add_str("$@arenamembers"), i++), member.sd->id);
+			for (const auto &member : bg->members) {
+				if( member.sd && !member.sd->pop.bg_fighter )
+					mapreg_setreg(reference_uid(add_str("$@arenamembers"), i++), member.sd->id);
+			}
 			mapreg_setreg(add_str("$@arenamemberscount"), i);
 			script_pushint(st, i);
 			break;

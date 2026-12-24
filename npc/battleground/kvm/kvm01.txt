@@ -167,6 +167,7 @@ OnCroixActive:
 	end;
 
 OnStart:
+	set $@KvM01BG, 1;
 	disablenpc "KVM Officer#KVM01A";
 	disablenpc "KVM Officer#KVM01B";
 	set $@KvM01BG_Victory, 0;
@@ -239,6 +240,7 @@ OnTimer61000:
 	set $@KvM01BG, 2; // Playing
 	bg_warp $@KvM01BG_id1,"bat_c01",61,120;
 	bg_warp $@KvM01BG_id2,"bat_c01",138,63;
+	bg_population_phase $@KvM01BG_id1,1;
 	end;
 
 OnTimer300000:
@@ -296,7 +298,11 @@ OnCroixWin:
 	donpcevent "KvM01_BG::OnStop";
 	end;
 
+OnPopulationEmpty:
+	set $@KvM01BG, 3;
+	set $@KvM01BG_Victory, 3;
 OnStop:
+	bg_population_phase $@KvM01BG_id1,2;
 	stopnpctimer;
 	enablenpc "KVM Officer#KVM01A";
 	enablenpc "KVM Officer#KVM01B";
@@ -371,9 +377,10 @@ OnCroixJoin:
 // Battleground rewards
 //============================================================
 bat_c01,51,130,5	script	KVM Officer#KVM01A	419,{
-	if( $@KvM01BG_Victory ) {
+	.@side = getcharid(4) == $@KvM01BG_id1 ? 1 : getcharid(4) == $@KvM01BG_id2 ? 2 : 0;
+	if( $@KvM01BG_Victory && getcharid(4) && .@side ) {
 		mes "[KVM Officer]";
-		if( $@KvM01BG_Victory == Bat_Team ) {
+		if( $@KvM01BG_Victory == .@side ) {
 			mes "Good Game.";
 			mes "May the glory of KVM be with you.";
 			mes "You aquire the winning points: 5";

@@ -314,6 +314,7 @@ struct script_stack {
 enum e_script_state { RUN,STOP,END,RERUNLINE,GOTO,RETFUNC,CLOSE };
 
 struct script_state {
+	uint64 world_event_run;
 	struct script_stack* stack;
 	int32 start,end;
 	int32 pos;
@@ -2307,7 +2308,7 @@ void script_warning(const char* src, const char* file, int32 start_line, const c
 bool is_number(const char *p);
 struct script_code* parse_script_( const char *src, const char *file, int32 line, int32 options, const char* src_file, int32 src_line, const char* src_func );
 #define parse_script( src, file, line, options ) parse_script_( ( src ), ( file ), ( line ), ( options ), ALC_MARK )
-void run_script(struct script_code *rootscript,int32 pos,int32 rid,int32 oid);
+void run_script(struct script_code *rootscript,int32 pos,int32 rid,int32 oid,uint64 event_run = 0);
 
 bool set_reg_num(struct script_state* st, map_session_data* sd, int64 num, const char* name, const int64 value, struct reg_db *ref);
 bool set_reg_str(struct script_state* st, map_session_data* sd, int64 num, const char* name, const char* value, struct reg_db* ref);
@@ -2327,7 +2328,7 @@ void run_script_main(struct script_state *st);
 void script_stop_scriptinstances(struct script_code *code);
 void script_free_code(struct script_code* code);
 void script_free_vars(struct DBMap *storage);
-struct script_state* script_alloc_state(struct script_code* rootscript, int32 pos, int32 rid, int32 oid);
+struct script_state* script_alloc_state(struct script_code* rootscript, int32 pos, int32 rid, int32 oid, uint64 event_run = 0);
 void script_free_state(struct script_state* st);
 
 struct DBMap* script_get_label_db(void);

@@ -19,6 +19,8 @@
 # Population Engine Chat Database
 ###########################################################################
 #
+# Population Chat Settings
+#
 # Map chat and whisper reply lines for population shells (UTF-8 or ASCII punctuation).
 # Lines are referenced via ChatProfile: keys defined in population_engine.yml.
 #
@@ -347,6 +349,22 @@ Body:
           - "More DPS!"
           - "Stay together."
           - "Don't overextend."
+        bg_kill:
+          - "Back to the bench, $opponent."
+          - "You'll want a rematch after that one."
+          - "I saw that opening from spawn."
+        bg_death:
+          - "Good hit, $opponent. I walked right into that."
+          - "A moment of silence for my positioning."
+          - "My bad, team. You've still got this."
+        siege_kill:
+          - "Your next push better be stronger, $opponent."
+          - "This gate isn't opening for you."
+          - "Bring your guild with you next time."
+        siege_death:
+          - "Good push, $opponent. Cover the next gate."
+          - "I'm down. Hold the stairs."
+          - "That one's on me. Fall back to the room."
         pvp_kill:
           - "GG, $victim. No re."
           - "Stay down, $victim."

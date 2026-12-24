@@ -1,0 +1,115 @@
+# This file is a part of rAthena.
+#   Copyright(C) 2021 rAthena Development Team
+#   https://rathena.org - https://github.com/rathena
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <http://www.gnu.org/licenses/>.
+#
+###########################################################################
+# Population Engine Database - Battlegrounds
+###########################################################################
+#
+# Battleground Profile Settings
+#
+# Profiles for Population fighters in Battlegrounds.
+# BaseLevel and JobLevel are inclusive ranges, bounded by the job's limits.
+# Jobs maps class names to gear sets defined in population_gear_sets.yml
+# or this file. Use true for an empty gear set.
+# Local job and gear set overrides belong in db/import/population_battleground.yml.
+#
+###########################################################################
+# - Profile                 Unique name for a Population Battleground profile.
+#   Jobs:                   Job names mapped to gear-set names, or true for an empty gear set.
+#   Role                    Combat role: none, tank, support or attacker.
+#   BaseLevel               Inclusive [min, max] base level range.
+#   JobLevel                Inclusive [min, max] job level range.
+#   Str/Agi/Vit/Int/Dex/Luk  Inclusive [min, max] stat ranges.
+#
+# See db/population_engine.yml for the remaining profile fields.
+###########################################################################
+
+Header:
+  Type: POPULATION_ENGINE_DB
+  Version: 2
+
+Body:
+  - Profile: bg_frontline
+    Role: tank
+    Jobs:
+      LordKnight: para_knight_base
+      Paladin: para_crusader
+    BaseLevel: [90, 99]
+    JobLevel: [50, 70]
+    Str: [75, 90]
+    Agi: [30, 50]
+    Vit: [80, 95]
+    Int: [25, 40]
+    Dex: [65, 80]
+    Luk: [1, 10]
+
+  - Profile: bg_support
+    Role: support
+    Jobs:
+      HighPriest: para_mage
+    BaseLevel: [90, 99]
+    JobLevel: [50, 70]
+    Str: [1, 15]
+    Agi: [10, 25]
+    Vit: [60, 80]
+    Int: [80, 95]
+    Dex: [75, 90]
+    Luk: [1, 10]
+
+  - Profile: bg_melee
+    Role: attacker
+    Jobs:
+      AssassinCross: para_assassin_katar
+    BaseLevel: [90, 99]
+    JobLevel: [50, 70]
+    Str: [80, 95]
+    Agi: [65, 85]
+    Vit: [35, 55]
+    Int: [1, 15]
+    Dex: [65, 80]
+    Luk: [15, 30]
+
+  - Profile: bg_ranged
+    Role: attacker
+    Jobs:
+      Sniper: para_bow
+    BaseLevel: [90, 99]
+    JobLevel: [50, 70]
+    Str: [1, 15]
+    Agi: [70, 90]
+    Vit: [35, 55]
+    Int: [25, 40]
+    Dex: [85, 99]
+    Luk: [15, 30]
+
+  - Profile: bg_caster
+    Role: attacker
+    Jobs:
+      HighWizard: para_mage
+      Professor: para_mage
+    BaseLevel: [90, 99]
+    JobLevel: [50, 70]
+    Str: [1, 15]
+    Agi: [10, 25]
+    Vit: [40, 60]
+    Int: [85, 99]
+    Dex: [80, 95]
+    Luk: [1, 10]
+
+Footer:
+  Imports:
+  - Path: db/import/population_battleground.yml

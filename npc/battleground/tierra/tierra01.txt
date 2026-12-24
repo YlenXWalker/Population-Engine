@@ -14,6 +14,7 @@
 //= 1.5 Added GM management function. [Euphy]
 //= 1.6 Added VIP features and created a reward function. [Euphy]
 //= 1.7 Added battle_config checks to allow this script to use the new queue interface or the previous method. [Aleos]
+//= 1.8 Added Population supply objectives and round cleanup.
 //============================================================
 
 // Waiting Room NPCs
@@ -58,15 +59,10 @@ OnStop:
 
 OnTimer1000:
 	stopnpctimer;
-	if (bg_get_data($@TierraBG1_id1, 0) == 0 && bg_get_data($@TierraBG1_id2, 0) == 0) {
-		donpcevent "countdown#bat_a01::OnStop";
-		if (getbattleflag("feature.bgqueue"))
-			bg_reserve "bat_a01", true;
-		$@TierraBG1 = 0; $@TierraBG1_Victory = 0;
-		if( $@TierraBG1_id1 ) { bg_destroy $@TierraBG1_id1; $@TierraBG1_id1 = 0; }
-		if( $@TierraBG1_id2 ) { bg_destroy $@TierraBG1_id2; $@TierraBG1_id2 = 0; }
-		if (getbattleflag("feature.bgqueue"))
-			bg_unbook "bat_a01";
+	if (!$@TierraBG1)
+		end;
+	if (!bg_get_data($@TierraBG1_id1, 0) && !bg_get_data($@TierraBG1_id2, 0)) {
+		donpcevent "start#bat_a01::OnCleanup";
 		end;
 	}
 	initnpctimer;
@@ -98,9 +94,8 @@ bat_room,57,211,0	warp	back_bgrooma01b	1,1,bat_room,154,150
 //============================================================
 bat_a01,15,15,3	script	start#bat_a01	844,{
 OnInit:
-	if (getbattleflag("feature.bgqueue"))
-		bg_unbook "bat_a01";
-	mapwarp "bat_a01","bat_room",154,150;
+	if (!getbattleflag("feature.bgqueue"))
+		mapwarp "bat_a01","bat_room",154,150;
 	end;
 
 OnEnable:
@@ -118,6 +113,7 @@ OnEnable:
 	donpcevent "NOBJ_mob#bat_a01_b::OnKill";
 	donpcevent "Battle Therapist#a01_a::OnEnable";
 	donpcevent "Battle Therapist#a01_b::OnEnable";
+	donpcevent "Valley Ghost#bat_a01_n::OnEnable";
 	donpcevent "countdown#bat_a01::OnEnable";
 	disablenpc "Guillaume Blacksmith#a01";
 	disablenpc "Croix Blacksmith#bat_a01";
@@ -162,7 +158,39 @@ OnReadyCheck:
 	donpcevent "start#bat_a01::OnEnable";
 	bg_warp $@TierraBG1_id1,"bat_a01",352,342;
 	bg_warp $@TierraBG1_id2,"bat_a01",353,52;
+	if (bg_population_objectives($@TierraBG1_id1,getvariableofnpc(.Supply,"OBJ#bat_a01_a"),getvariableofnpc(.Supply,"OBJ#bat_a01_b")))
+		bg_population_phase $@TierraBG1_id1,1;
 	initnpctimer;
+	end;
+
+OnCleanup:
+	if (!$@TierraBG1)
+		end;
+	$@TierraBG1 = $@TierraBG1_Victory = 0;
+	bg_population_phase $@TierraBG1_id1,2;
+	stopnpctimer;
+	donpcevent "#bat_a01_timer::OnStop";
+	donpcevent "countdown#bat_a01::OnStop";
+	donpcevent "Battle Therapist#a01_a::OnStop";
+	donpcevent "Battle Therapist#a01_b::OnStop";
+	donpcevent "Valley Ghost#bat_a01_n::OnStop";
+	donpcevent "OBJ#bat_a01_a::OnKill";
+	donpcevent "OBJ#bat_a01_b::OnKill";
+	donpcevent "OBJ#bat_a01_n::OnKill";
+	donpcevent "barricade#bat_a01_a::OnKill";
+	donpcevent "barricade#bat_a01_b::OnKill";
+	donpcevent "NOBJ_mob#bat_a01_a::OnKill";
+	donpcevent "NOBJ_mob#bat_a01_b::OnKill";
+	disablenpc "Guillaume Blacksmith#a01";
+	disablenpc "Croix Blacksmith#bat_a01";
+	disablenpc "Guillaume Vintenar#a01_a";
+	disablenpc "Croix Vintenar#a01_b";
+	mapwarp "bat_a01","bat_room",154,150;
+	bg_destroy $@TierraBG1_id1;
+	bg_destroy $@TierraBG1_id2;
+	$@TierraBG1_id1 = $@TierraBG1_id2 = 0;
+	if (getbattleflag("feature.bgqueue"))
+		bg_unbook "bat_a01";
 	end;
 
 OnTimer10000:
@@ -173,7 +201,7 @@ OnTimer10000:
 
 bat_a01,15,16,3	script	OBJ#bat_a01_a	844,{
 OnEnable:
-	bg_monster $@TierraBG1_id1,"bat_a01",177,345,"Food Storage",1909,"OBJ#bat_a01_a::OnMyMobDead";
+	.Supply = bg_monster($@TierraBG1_id1,"bat_a01",177,345,"Food Storage",1909,"OBJ#bat_a01_a::OnMyMobDead");
 	end;
 
 OnKill:
@@ -181,9 +209,11 @@ OnKill:
 	end;
 
 OnMyMobDead:
-	if (mobcount("bat_a01","OBJ#bat_a01_a::OnMyMobDead") < 1) {
+	if ($@TierraBG1 && !$@TierraBG1_Victory && mobcount("bat_a01","OBJ#bat_a01_a::OnMyMobDead") < 1) {
+		bg_population_phase $@TierraBG1_id1,0;
 		donpcevent "Battle Therapist#a01_a::OnStop";
 		donpcevent "Battle Therapist#a01_b::OnStop";
+		donpcevent "Valley Ghost#bat_a01_n::OnStop";
 		set $@TierraBG1_Victory, 2;
 		enablenpc "Guillaume Vintenar#a01_a";
 		enablenpc "Croix Vintenar#a01_b";
@@ -198,7 +228,7 @@ OnMyMobDead:
 
 bat_a01,15,17,3	script	OBJ#bat_a01_b	844,{
 OnEnable:
-	bg_monster $@TierraBG1_id2,"bat_a01",167,50,"Food Depot",1910,"OBJ#bat_a01_b::OnMyMobDead";
+	.Supply = bg_monster($@TierraBG1_id2,"bat_a01",167,50,"Food Depot",1910,"OBJ#bat_a01_b::OnMyMobDead");
 	end;
 
 OnKill:
@@ -206,9 +236,11 @@ OnKill:
 	end;
 
 OnMyMobDead:
-	if (mobcount("bat_a01","OBJ#bat_a01_b::OnMyMobDead") < 1) {
+	if ($@TierraBG1 && !$@TierraBG1_Victory && mobcount("bat_a01","OBJ#bat_a01_b::OnMyMobDead") < 1) {
+		bg_population_phase $@TierraBG1_id1,0;
 		donpcevent "Battle Therapist#a01_a::OnStop";
 		donpcevent "Battle Therapist#a01_b::OnStop";
+		donpcevent "Valley Ghost#bat_a01_n::OnStop";
 		set $@TierraBG1_Victory, 1;
 		enablenpc "Guillaume Vintenar#a01_a";
 		enablenpc "Croix Vintenar#a01_b";
@@ -310,9 +342,9 @@ OnMyMobDead:
 bat_a01,15,22,3	script	NOBJ_mob#bat_a01_b	844,{
 OnEnable:
 	donpcevent "NOBJ_mob#bat_a01_a::OnKill";
-	bg_monster $@TierraBG1_id2,"bat_a01",272,204,"Croix Camp Guardian",1949,"NOBJ_mob#bat_a01_a::OnMyMobDead";
-	bg_monster $@TierraBG1_id2,"bat_a01",272,213,"Croix Camp Guardian",1949,"NOBJ_mob#bat_a01_a::OnMyMobDead";
-	bg_monster $@TierraBG1_id2,"bat_a01",273,197,"Croix Camp Guardian",1950,"NOBJ_mob#bat_a01_a::OnMyMobDead";
+	bg_monster $@TierraBG1_id2,"bat_a01",272,204,"Croix Camp Guardian",1949,"NOBJ_mob#bat_a01_b::OnMyMobDead";
+	bg_monster $@TierraBG1_id2,"bat_a01",272,213,"Croix Camp Guardian",1949,"NOBJ_mob#bat_a01_b::OnMyMobDead";
+	bg_monster $@TierraBG1_id2,"bat_a01",273,197,"Croix Camp Guardian",1950,"NOBJ_mob#bat_a01_b::OnMyMobDead";
 	end;
 
 OnKill:
@@ -505,7 +537,7 @@ bat_a01,53,377,3	script	Battle Therapist#a01_a	95,{
 	end;
 
 OnInit:
-	initnpctimer;
+	disablenpc "Battle Therapist#a01_a";
 	end;
 
 OnEnable:
@@ -559,7 +591,7 @@ bat_a01,45,19,3	script	Battle Therapist#a01_b	95,{
 	end;
 
 OnInit:
-	initnpctimer;
+	disablenpc "Battle Therapist#a01_b";
 	end;
 
 OnEnable:
@@ -609,13 +641,13 @@ bat_a01,60,216,3	script	Valley Ghost#bat_a01_n	950,{
 	mes "Boo...Boo...";
 	close;
 
-OnInit:
-	initnpctimer;
-	end;
-
 OnEnable:
 	stopnpctimer;
 	initnpctimer;
+	end;
+
+OnStop:
+	stopnpctimer;
 	end;
 
 OnTimer25000:
@@ -715,18 +747,9 @@ bat_a01,357,74,3	script	Croix Camp#flag8	974,{ end; }
 bat_a01,348,74,3	script	Croix Camp#flag9	974,{ end; }
 
 bat_a01,53,377,3	script	Guillaume Vintenar#a01_a	419,{
-	if (getcharid(4) == $@TierraBG1_id1) {
-		if ($@TierraBG1_Victory == 1)
-			callfunc "F_BG_Badge",1,"Guillaume","Tierra";
-		else
-			callfunc "F_BG_Badge",0,"Guillaume","Tierra";
-	}
-	else {
-		if ($@TierraBG1_Victory == 2)
-			callfunc "F_BG_Badge",0,"Guillaume","Tierra";
-		else
-			callfunc "F_BG_Badge",1,"Guillaume","Tierra";
-	}
+	if (!$@TierraBG1_Victory || getcharid(4) != $@TierraBG1_id1 || bg_population_fighter())
+		end;
+	callfunc "F_BG_Badge",$@TierraBG1_Victory == 1,"Guillaume","Tierra";
 	bg_leave;
 	if (!getbattleflag("feature.bgqueue"))
 		warp "bat_room",154,150;
@@ -738,18 +761,9 @@ OnInit:
 }
 
 bat_a01,45,19,3	script	Croix Vintenar#a01_b	415,{
-	if (getcharid(4) == $@TierraBG1_id2) {
-		if ($@TierraBG1_Victory == 2)
-			callfunc "F_BG_Badge",1,"Croix","Tierra";
-		else
-			callfunc "F_BG_Badge",0,"Croix","Tierra";
-	}
-	else {
-		if ($@TierraBG1_Victory == 1)
-			callfunc "F_BG_Badge",0,"Croix","Tierra";
-		else
-			callfunc "F_BG_Badge",1,"Croix","Tierra";
-	}
+	if (!$@TierraBG1_Victory || getcharid(4) != $@TierraBG1_id2 || bg_population_fighter())
+		end;
+	callfunc "F_BG_Badge",$@TierraBG1_Victory == 2,"Croix","Tierra";
 	bg_leave;
 	if (!getbattleflag("feature.bgqueue"))
 		warp "bat_room",154,150;
@@ -778,28 +792,37 @@ OnTimer8000:
 	end;
 
 OnTimer1800000:
+	if ($@TierraBG1_Victory)
+		end;
 	mapannounce "bat_a01", "Marollo VII : Guillaume Marollo, Croix Marollo! Marollo followers!",bc_map,"0x99CC00";
 	end;
 
 OnTimer1803000:
+	if ($@TierraBG1_Victory)
+		end;
 	mapannounce "bat_a01", "Marollo VII : Both camps are competitive, so no camp would be destroyed easily. That means the Marollo kingdoms will never be defeated!",bc_map,"0x99CC00";
 	end;
 
 OnTimer1808000:
+	if ($@TierraBG1_Victory)
+		end;
 	mapannounce "bat_a01", "Marollo VII : I think we'd better terminate the battle, and call it a draw.",bc_map,"0x99CC00";
 	end;
 
 OnTimer1822000:
+	if ($@TierraBG1_Victory)
+		end;
 	mapannounce "bat_a01", "Marollo VII : Hold your royalty and faith for a moment, and let's settle up the battle of Tierra Gorge.",bc_map,"0x99CC00";
 	end;
 
 OnTimer1825000:
+	if ($@TierraBG1_Victory)
+		end;
 	mapannounce "bat_a01", "Axl Rose, Swandery : Yes sir.",bc_map,"0x99CC00";
 	end;
 
 OnTimer1830000:
-	mapwarp "bat_a01","bat_room",154,150;
-	donpcevent "countdown#bat_a01::OnStop";
+	donpcevent "start#bat_a01::OnCleanup";
 	end;
 }
 

@@ -4489,6 +4489,9 @@ int32 skill_castend_nodamage_id (block_list *src, block_list *bl, uint16 skill_i
 	case GD_EMERGENCYCALL:
 	case GD_ITEMEMERGENCYCALL:
 		{
+			const bool population_recall = sd && sd->pop.siege_fighter;
+			if (population_recall && (skill_id != GD_EMERGENCYCALL || !population_siege_finish_recall(*sd, skill_lv)))
+				break;
 			int8 dx[9] = {-1, 1, 0, 0,-1, 1,-1, 1, 0};
 			int8 dy[9] = { 0, 0, 1,-1, 1,-1,-1, 1, 0};
 			uint8 j = 0, calls = 0, called = 0;
@@ -4510,6 +4513,8 @@ int32 skill_castend_nodamage_id (block_list *src, block_list *bl, uint16 skill_i
 				if (j > 8)
 					j = 0;
 				if ((dstsd = g->guild.member[i].sd) != nullptr && sd != dstsd && !dstsd->state.autotrade && !pc_isdead(dstsd)) {
+					if (population_recall && !population_siege_recall_target(*sd, *dstsd))
+						continue;
 					if (dstsd->status.disable_call)
 						continue;
 					if (map_getmapflag(dstsd->m, MF_NOWARP) && !map_flag_gvg2(dstsd->m))

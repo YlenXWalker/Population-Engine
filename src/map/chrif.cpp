@@ -30,6 +30,7 @@
 #include "pc.hpp"
 #include "pc_groups.hpp"
 #include "pet.hpp"
+#include "population_engine.hpp"
 #include "script.hpp" // script_config
 #include "storage.hpp"
 
@@ -285,7 +286,7 @@ int32 chrif_save(map_session_data *sd, int32 flag) {
 	// state into char_reg_num, skill, achievement, combat_assistant_profiles,
 	// support_assistant_profiles, mvp_ranking, etc.  Short-circuit before any
 	// of the per-subsystem save calls fire.
-	if (IS_POPULATION_ENGINE_ACCOUNT_ID(sd->status.account_id))
+	if (population_engine_is_transient(*sd))
 		return 0;
 
 	pc_makesavestatus(sd);

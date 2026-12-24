@@ -15,6 +15,7 @@
 //= 1.6 Added VIP features and created a reward function. [Euphy]
 //= 1.7 Made Crystals immune to attacks until Guardians are defeated. [Cydh/Aleos]
 //= 1.8 Added battle_config checks to allow this script to use the new queue interface or the previous method. [Aleos]
+//= 1.9 Added Population support for the native guardian and crystal rounds.
 //============================================================
 
 // Waiting Room NPCs
@@ -58,15 +59,10 @@ OnStop:
 
 OnTimer1000:
 	stopnpctimer;
-	if (bg_get_data($@FlaviusBG1_id1, 0) == 0 && bg_get_data($@FlaviusBG1_id2, 0) == 0) {
-		donpcevent "countdown#bat_b01::OnStop";
-		if (getbattleflag("feature.bgqueue"))
-			bg_reserve "bat_b01", true;
-		$@FlaviusBG1 = 0;
-		if( $@FlaviusBG1_id1 ) { bg_destroy $@FlaviusBG1_id1; $@FlaviusBG1_id1 = 0; }
-		if( $@FlaviusBG1_id2 ) { bg_destroy $@FlaviusBG1_id2; $@FlaviusBG1_id2 = 0; }
-		if (getbattleflag("feature.bgqueue"))
-			bg_unbook "bat_b01";
+	if (!$@FlaviusBG1)
+		end;
+	if (!bg_get_data($@FlaviusBG1_id1,0) && !bg_get_data($@FlaviusBG1_id2,0)) {
+		donpcevent "start#bat_b01::OnCleanup";
 		end;
 	}
 	initnpctimer;
@@ -76,68 +72,133 @@ OnTimer1000:
 // Flavius Battleground Engine
 //============================================================
 bat_b01,15,15,3	script	start#bat_b01	844,{
-OnInit:
-	if (getbattleflag("feature.bgqueue"))
-		bg_unbook "bat_b01";
-	mapwarp "bat_b01","bat_room",154,150;
-	end;
-
 OnReadyCheck:
-	if( $@FlaviusBG1 )
+	if ($@FlaviusBG1)
 		end;
 	if (!getbattleflag("feature.bgqueue")) {
-		set .@Guillaume, getwaitingroomstate(0,"Lieutenant Ator");
-		set .@Croix, getwaitingroomstate(0,"Lieutenant Thelokus");
-		if( !.@Guillaume && !.@Croix ) {
+		.@guillaume = getwaitingroomstate(0,"Lieutenant Ator");
+		.@croix = getwaitingroomstate(0,"Lieutenant Thelokus");
+		if (!.@guillaume && !.@croix) {
 			donpcevent "#bat_b01_timer::OnStop";
 			end;
 		}
-		if( .@Guillaume < 10 || .@Croix < 10 )
+		if (.@guillaume < 10 || .@croix < 10)
 			end;
-	}
-	set $@FlaviusBG1, 1;
-	set $@FlaviusBG1_Victory, 0;
-	set $@Croix_ScoreBG1, 0;
-	set $@Guill_ScoreBG1, 0;
-	bg_updatescore "bat_b01",$@Guill_ScoreBG1,$@Croix_ScoreBG1;
-
-	if (!getbattleflag("feature.bgqueue")) {
 		donpcevent "Lieutenant Ator::OnEnterBG";
 		donpcevent "Lieutenant Thelokus::OnEnterBG";
 	}
-	donpcevent "OBJ#bat_b01_a::OnKill";
-	donpcevent "OBJ#bat_b01_a::OnEnable";
-	donpcevent "OBJ#bat_b01_b::OnKill";
-	donpcevent "OBJ#bat_b01_b::OnEnable";
-	donpcevent "guardian#bat_b01_a::OnKill";
-	donpcevent "guardian#bat_b01_b::OnKill";
-	donpcevent "guardian#bat_b01_a::OnEnable";
-	donpcevent "guardian#bat_b01_b::OnEnable";
-	donpcevent "cell#bat_b01_a::OnRed";
-	donpcevent "cell#bat_b01_b::OnRed";
-	donpcevent "time#bat_b01::OnEnable";
-	disablenpc "Guillaume Vintenar#b01_a";
-	disablenpc "Croix Vintenar#b01_b";
-	disablenpc "Vintenar#bat_b01_aover";
-	disablenpc "Vintenar#bat_b01_bover";
+	$@FlaviusBG1 = 1;
+	$@FlaviusBG1_Victory = $@Guill_ScoreBG1 = $@Croix_ScoreBG1 = 0;
+	bg_updatescore "bat_b01",0,0;
+	callsub L_NewRound;
 	bg_warp $@FlaviusBG1_id1,"bat_b01",87,75;
 	bg_warp $@FlaviusBG1_id2,"bat_b01",311,224;
 	donpcevent "countdown#bat_b01::OnEnable";
 	initnpctimer;
 	end;
 
-OnReset:
-	donpcevent "OBJ#bat_b01_a::OnKill";
+OnGuillaumeCrystalDown:
+	if ($@FlaviusBG1 != 1)
+		end;
+	++$@Croix_ScoreBG1;
+	mapannounce "bat_b01","Guillaume's Crystal has been destroyed.",bc_map,"0xFFCE00";
+	callsub L_RoundEnd,2,$@Croix_ScoreBG1;
+	end;
+
+OnCroixCrystalDown:
+	if ($@FlaviusBG1 != 1)
+		end;
+	++$@Guill_ScoreBG1;
+	mapannounce "bat_b01","Croix's Crystal has been destroyed.",bc_map,"0xFFCE00";
+	callsub L_RoundEnd,1,$@Guill_ScoreBG1;
+	end;
+
+OnTimeUp:
+	if ($@FlaviusBG1 == 1)
+		callsub L_FinishMatch,0;
+	end;
+
+OnCleanup:
+	if (!$@FlaviusBG1)
+		end;
+	$@FlaviusBG1 = $@FlaviusBG1_Victory = $@Guill_ScoreBG1 = $@Croix_ScoreBG1 = 0;
+	bg_population_phase $@FlaviusBG1_id1,2;
+	stopnpctimer;
+	donpcevent "#bat_b01_timer::OnStop";
+	donpcevent "countdown#bat_b01::OnStop";
+	donpcevent "time#bat_b01::OnStop";
+	callsub L_ClearObjectives;
+	disablenpc "Guillaume Vintenar#b01_a";
+	disablenpc "Croix Vintenar#b01_b";
+	disablenpc "Vintenar#bat_b01_aover";
+	disablenpc "Vintenar#bat_b01_bover";
+	mapwarp "bat_b01","bat_room",154,150;
+	bg_destroy $@FlaviusBG1_id1;
+	bg_destroy $@FlaviusBG1_id2;
+	$@FlaviusBG1_id1 = $@FlaviusBG1_id2 = 0;
+	bg_updatescore "bat_b01",0,0;
+	if (getbattleflag("feature.bgqueue"))
+		bg_unbook "bat_b01";
+	end;
+
+L_RoundEnd:
+	bg_population_phase $@FlaviusBG1_id1,0;
+	bg_updatescore "bat_b01",$@Guill_ScoreBG1,$@Croix_ScoreBG1;
+	if (getarg(1) == 2) {
+		callsub L_FinishMatch,getarg(0);
+		return;
+	}
+	callsub L_ReturnToCemetery;
+	callsub L_NewRound;
+	return;
+
+L_FinishMatch:
+	$@FlaviusBG1 = 2;
+	$@FlaviusBG1_Victory = getarg(0);
+	bg_population_phase $@FlaviusBG1_id1,0;
+	donpcevent "time#bat_b01::OnStop";
+	callsub L_ClearObjectives;
+	callsub L_ReturnToCemetery;
+	if ($@FlaviusBG1_Victory) {
+		enablenpc "Guillaume Vintenar#b01_a";
+		enablenpc "Croix Vintenar#b01_b";
+	} else {
+		enablenpc "Vintenar#bat_b01_aover";
+		enablenpc "Vintenar#bat_b01_bover";
+	}
+	if (getbattleflag("feature.bgqueue"))
+		bg_reserve "bat_b01",true;
+	return;
+
+L_ReturnToCemetery:
+	bg_warp $@FlaviusBG1_id1,"bat_b01",10,290;
+	bg_warp $@FlaviusBG1_id2,"bat_b01",390,10;
+	return;
+
+L_NewRound:
+	callsub L_ClearObjectives;
 	donpcevent "OBJ#bat_b01_a::OnEnable";
-	donpcevent "OBJ#bat_b01_b::OnKill";
 	donpcevent "OBJ#bat_b01_b::OnEnable";
-	donpcevent "guardian#bat_b01_a::OnKill";
-	donpcevent "guardian#bat_b01_b::OnKill";
 	donpcevent "guardian#bat_b01_a::OnEnable";
 	donpcevent "guardian#bat_b01_b::OnEnable";
 	donpcevent "cell#bat_b01_a::OnRed";
 	donpcevent "cell#bat_b01_b::OnRed";
-	end;
+	if (bg_population_objectives($@FlaviusBG1_id1,$@FlavBG1_C1_ID,$@FlavBG1_C2_ID,
+		getvariableofnpc(.Guardians[0],"guardian#bat_b01_a"),getvariableofnpc(.Guardians[1],"guardian#bat_b01_a"),
+		getvariableofnpc(.Guardians[0],"guardian#bat_b01_b"),getvariableofnpc(.Guardians[1],"guardian#bat_b01_b")))
+		bg_population_phase $@FlaviusBG1_id1,1;
+	donpcevent "time#bat_b01::OnEnable";
+	return;
+
+L_ClearObjectives:
+	donpcevent "OBJ#bat_b01_a::OnKill";
+	donpcevent "OBJ#bat_b01_b::OnKill";
+	donpcevent "guardian#bat_b01_a::OnKill";
+	donpcevent "guardian#bat_b01_b::OnKill";
+	donpcevent "cell#bat_b01_a::OnGreen";
+	donpcevent "cell#bat_b01_b::OnGreen";
+	$@FlavBG1_C1_ID = $@FlavBG1_C2_ID = 0;
+	return;
 
 OnGuillaumeActive:
 	warp "bat_b01",87,75;
@@ -172,28 +233,8 @@ OnKill:
 	end;
 
 OnMyMobDead:
-	if (mobcount("bat_b01","OBJ#bat_b01_a::OnMyMobDead") < 1) {
-		mapannounce "bat_b01", "Guillaume's Crystal has been destroyed.",bc_map,"0xFFCE00";
-		if ($@Croix_ScoreBG1 > 0) {
-			set $@FlaviusBG1_Victory,2;
-			set $@Croix_ScoreBG1,$@Croix_ScoreBG1+1;
-			enablenpc "Guillaume Vintenar#b01_a";
-			enablenpc "Croix Vintenar#b01_b";
-			donpcevent "time#bat_b01::OnStop";
-			if (getbattleflag("feature.bgqueue"))
-				bg_reserve "bat_b01", true;
-		}
-		else {
-			set $@Croix_ScoreBG1,1;
-			donpcevent "time#bat_b01::OnEnable";
-			donpcevent "start#bat_b01::OnReset";
-		}
-		donpcevent "#bat_b01_timer::OnStop";
-		bg_updatescore "bat_b01",$@Guill_ScoreBG1,$@Croix_ScoreBG1;
-		bg_warp $@FlaviusBG1_id1,"bat_b01",10,290;
-		bg_warp $@FlaviusBG1_id2,"bat_b01",390,10;
-		donpcevent "#bat_b01_timer::OnEnable";
-	}
+	if (mobcount("bat_b01","OBJ#bat_b01_a::OnMyMobDead") == 0)
+		donpcevent "start#bat_b01::OnGuillaumeCrystalDown";
 	end;
 }
 
@@ -208,35 +249,15 @@ OnKill:
 	end;
 
 OnMyMobDead:
-	if (mobcount("bat_b01","OBJ#bat_b01_b::OnMyMobDead") < 1) {
-		mapannounce "bat_b01", "Croix's Crystal has been destroyed.",bc_map,"0xFFCE00";
-		if ($@Guill_ScoreBG1 > 0) {
-			set $@FlaviusBG1_Victory,1;
-			set $@Guill_ScoreBG1,$@Guill_ScoreBG1+1;
-			enablenpc "Guillaume Vintenar#b01_a";
-			enablenpc "Croix Vintenar#b01_b";
-			donpcevent "time#bat_b01::OnStop";
-			if (getbattleflag("feature.bgqueue"))
-				bg_reserve "bat_b01", true;
-		}
-		else {
-			set $@Guill_ScoreBG1,1;
-			donpcevent "time#bat_b01::OnEnable";
-			donpcevent "start#bat_b01::OnReset";
-		}
-		donpcevent "#bat_b01_timer::OnStop";
-		bg_updatescore "bat_b01",$@Guill_ScoreBG1,$@Croix_ScoreBG1;
-		bg_warp $@FlaviusBG1_id1,"bat_b01",10,290;
-		bg_warp $@FlaviusBG1_id2,"bat_b01",390,10;
-		donpcevent "#bat_b01_timer::OnEnable";
-	}
+	if (mobcount("bat_b01","OBJ#bat_b01_b::OnMyMobDead") == 0)
+		donpcevent "start#bat_b01::OnCroixCrystalDown";
 	end;
 }
 
 bat_b01,1,3,3	script	guardian#bat_b01_a	844,{
 OnEnable:
-	bg_monster $@FlaviusBG1_id1,"bat_b01",108,159,"Guillaume Camp Guardian",1949,"guardian#bat_b01_a::OnMyMobDead";
-	bg_monster $@FlaviusBG1_id1,"bat_b01",108,141,"Guillaume Camp Guardian",1949,"guardian#bat_b01_a::OnMyMobDead";
+	.Guardians[0] = bg_monster($@FlaviusBG1_id1,"bat_b01",108,159,"Guillaume Camp Guardian",1949,"guardian#bat_b01_a::OnMyMobDead");
+	.Guardians[1] = bg_monster($@FlaviusBG1_id1,"bat_b01",108,141,"Guillaume Camp Guardian",1949,"guardian#bat_b01_a::OnMyMobDead");
 	end;
 
 OnKill:
@@ -244,7 +265,7 @@ OnKill:
 	end;
 
 OnMyMobDead:
-	if (mobcount("bat_b01","guardian#bat_b01_a::OnMyMobDead") < 1) {
+	if ($@FlaviusBG1 == 1 && mobcount("bat_b01","guardian#bat_b01_a::OnMyMobDead") == 0) {
 		donpcevent "cell#bat_b01_a::OnGreen";
 		mapannounce "bat_b01", "The Guardian protecting Guillaume's Crystal has been slain.",bc_map,"0xFFCE00";
 		setunitdata $@FlavBG1_C1_ID,UMOB_DMGIMMUNE,0; // Make Crystal damageable again
@@ -254,8 +275,8 @@ OnMyMobDead:
 
 bat_b01,1,3,3	script	guardian#bat_b01_b	844,{
 OnEnable:
-	bg_monster $@FlaviusBG1_id2,"bat_b01",307,160,"Croix Camp Guardian",1949,"guardian#bat_b01_b::OnMyMobDead";
-	bg_monster $@FlaviusBG1_id2,"bat_b01",307,138,"Croix Camp Guardian",1949,"guardian#bat_b01_b::OnMyMobDead";
+	.Guardians[0] = bg_monster($@FlaviusBG1_id2,"bat_b01",307,160,"Croix Camp Guardian",1949,"guardian#bat_b01_b::OnMyMobDead");
+	.Guardians[1] = bg_monster($@FlaviusBG1_id2,"bat_b01",307,138,"Croix Camp Guardian",1949,"guardian#bat_b01_b::OnMyMobDead");
 	end;
 
 OnKill:
@@ -263,7 +284,7 @@ OnKill:
 	end;
 
 OnMyMobDead:
-	if (mobcount("bat_b01","guardian#bat_b01_b::OnMyMobDead") < 1) {
+	if ($@FlaviusBG1 == 1 && mobcount("bat_b01","guardian#bat_b01_b::OnMyMobDead") == 0) {
 		donpcevent "cell#bat_b01_b::OnGreen";
 		mapannounce "bat_b01", "The Guardian protecting Croix's Crystal has been slain.",bc_map,"0xFFCE00";
 		setunitdata $@FlavBG1_C2_ID,UMOB_DMGIMMUNE,0; // Make Crystal damageable again
@@ -331,7 +352,12 @@ OnTimer26500:
 	donpcevent "Battle Therapist#b01_a::OnEnable";
 	end;
 
+OnInit:
+	disablenpc "Battle Therapist#b01_a";
+	end;
+
 OnEnable:
+	stopnpctimer;
 	initnpctimer;
 	enablenpc "Battle Therapist#b01_a";
 	end;
@@ -381,7 +407,12 @@ OnTimer26500:
 	donpcevent "Battle Therapist#b01_b::OnEnable";
 	end;
 
+OnInit:
+	disablenpc "Battle Therapist#b01_b";
+	end;
+
 OnEnable:
+	stopnpctimer;
 	initnpctimer;
 	enablenpc "Battle Therapist#b01_b";
 	end;
@@ -421,12 +452,9 @@ OnTouch:
 }
 
 bat_b01,10,294,3	script	Guillaume Vintenar#b01_a	934,{
-	if ($@FlaviusBG1_id1 == getcharid(4)) {
-		if ($@FlaviusBG1_Victory == 1)
-			callfunc "F_BG_Badge",1,"Guillaume","Flavius";
-		else
-			callfunc "F_BG_Badge",0,"Guillaume","Flavius";
-	}
+	if ($@FlaviusBG1 != 2 || !$@FlaviusBG1_Victory || getcharid(4) != $@FlaviusBG1_id1 || bg_population_fighter())
+		end;
+	callfunc "F_BG_Badge",$@FlaviusBG1_Victory == 1,"Guillaume","Flavius";
 	bg_leave;
 	if (!getbattleflag("feature.bgqueue"))
 		warp "bat_room",154,150;
@@ -438,12 +466,9 @@ OnInit:
 }
 
 bat_b01,389,14,3	script	Croix Vintenar#b01_b	934,{
-	if ($@FlaviusBG1_id2 == getcharid(4)) {
-		if ($@FlaviusBG1_Victory == 2)
-			callfunc "F_BG_Badge",1,"Croix","Flavius";
-		else
-			callfunc "F_BG_Badge",0,"Croix","Flavius";
-	}
+	if ($@FlaviusBG1 != 2 || !$@FlaviusBG1_Victory || getcharid(4) != $@FlaviusBG1_id2 || bg_population_fighter())
+		end;
+	callfunc "F_BG_Badge",$@FlaviusBG1_Victory == 2,"Croix","Flavius";
 	bg_leave;
 	if (!getbattleflag("feature.bgqueue"))
 		warp "bat_room",154,150;
@@ -477,38 +502,41 @@ OnTimer8000:
 	end;
 
 OnTimer1800000:
+	if ($@FlaviusBG1 != 1)
+		end;
 	mapannounce "bat_b01", "Marollo VII : Guillaume Marollo, Croix Marollo! And their followers!",bc_map,"0x99CC00";
 	end;
 
 OnTimer1803000:
+	if ($@FlaviusBG1 != 1)
+		end;
 	mapannounce "bat_b01", "Marollo VII : Both camps are competitive, so it's hard to judge which team is superior.",bc_map,"0x99CC00";
 	end;
 
 OnTimer1808000:
+	if ($@FlaviusBG1 != 1)
+		end;
 	mapannounce "bat_b01", "Marollo VII : This battle of Flavian is such a waste of time. I will decide victory and defeat by your progress.",bc_map,"0x99CC00";
 	end;
 
 OnTimer1822000:
+	if ($@FlaviusBG1 != 1)
+		end;
 	mapannounce "bat_b01", "Marollo VII : If you can't accept the results, try again in another valley battle!",bc_map,"0x99CC00";
 	end;
 
 OnTimer1825000:
+	if ($@FlaviusBG1 != 1)
+		end;
 	mapannounce "bat_b01", "Axl Rose, Swandery : Yes, sir.",bc_map,"0x99CC00";
 	end;
 
 OnTimer1830000:
-	donpcevent "time#bat_b01::OnStop";
-	bg_warp $@FlaviusBG1_id1,"bat_b01",10,290;
-	bg_warp $@FlaviusBG1_id2,"bat_b01",390,10;
-	enablenpc "Vintenar#bat_b01_aover";
-	enablenpc "Vintenar#bat_b01_bover";
-	if (getbattleflag("feature.bgqueue"))
-		bg_reserve "bat_b01", true;
+	donpcevent "start#bat_b01::OnTimeUp";
 	end;
 
 OnTimer1900000:
-	mapwarp "bat_b01","bat_room",154,150;
-	donpcevent "countdown#bat_b01::OnStop";
+	donpcevent "start#bat_b01::OnCleanup";
 	end;
 }
 
@@ -538,6 +566,8 @@ bat_b01,389,16,3	script	Croix Camp#flag31	974,{ end; }
 
 bat_b01,10,294,3	script	Vintenar#bat_b01_aover	419,{
 	set .@A_B_gap,$@Guill_ScoreBG1 - $@Croix_ScoreBG1;
+	if ($@FlaviusBG1 != 2 || $@FlaviusBG1_Victory || bg_population_fighter())
+		end;
 	if ($@FlaviusBG1_id1 == getcharid(4)) {
 		if (.@A_B_gap > 0)
 			callfunc "F_BG_Badge",1,"Guillaume","Flavius"; //Guillaume wins
@@ -563,6 +593,8 @@ OnInit:
 
 bat_b01,389,14,3	script	Vintenar#bat_b01_bover	415,{
 	set .@A_B_gap,$@Guill_ScoreBG1 - $@Croix_ScoreBG1;
+	if ($@FlaviusBG1 != 2 || $@FlaviusBG1_Victory || bg_population_fighter())
+		end;
 	if ($@FlaviusBG1_id2 == getcharid(4)) {
 		if (.@A_B_gap > 0)
 			callfunc "F_BG_Badge",0,"Croix","Flavius"; //Guillaume wins
@@ -600,7 +632,7 @@ bat_b01,1,10,3	script	Release all#b01	81,{
 		case 1:
 			mes "Bye.";
 			close2;
-			mapwarp "bat_b01","bat_room",154,150;
+			donpcevent "start#bat_b01::OnCleanup";
 			end;
 		case 2:
 			mes "Cancelled.";

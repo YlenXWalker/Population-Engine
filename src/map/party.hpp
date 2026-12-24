@@ -59,11 +59,15 @@ void do_init_party(void);
 void do_final_party(void);
 struct party_data* party_search(int32 party_id);
 struct party_data* party_searchname(const char* str);
+/// Map-local party records for Population squads, with no char-server registration.
+party_data* party_create_local(int32 party_id, const char* name);
+void party_set_local_member(party_data& party, int32 slot, map_session_data* member);
+void party_remove_local(const party_data* party);
 int32 party_getmemberid(const party_data* p, const map_session_data* sd);
 map_session_data* party_getavailablesd(const party_data *p);
 
 int32 party_create( map_session_data& sd, char *name, int32 item, int32 item2 );
-bool party_add_population_member(map_session_data& owner, map_session_data& bot);
+bool party_add_population_member(map_session_data& owner, map_session_data& bot, bool require_leader = true);
 void party_created(uint32 account_id,uint32 char_id,int32 fail,int32 party_id,char *name);
 int32 party_request_info(int32 party_id, uint32 char_id);
 bool party_invite( map_session_data& sd, map_session_data* tsd );

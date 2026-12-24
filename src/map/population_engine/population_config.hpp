@@ -363,6 +363,8 @@ enum class PopulationDbSource : uint8_t {
 	Main   = 0, ///< db/population_engine.yml — town/field/dungeon shells
 	Pvp    = 1, ///< db/population_pvp.yml      — PvP arena shells
 	Vendor = 2, ///< db/population_vendor_pop.yml — vendor shells
+	Battleground = 3, ///< db/population_battleground.yml — Battlegrounds shells
+	LowerKvm = 4, ///< db/population_kvm.yml — Lower KVM shells
 };
 
 class PopulationEngineDatabase : public TypesafeYamlDatabase<uint16_t, PopulationEngine> {
@@ -472,6 +474,8 @@ PopulationNamesDatabase& population_names_db();
 PopulationChatDatabase& population_chat_db();
 PopulationEngineDatabase& population_engine_db();
 PopulationEngineDatabase& population_pvp_db();
+PopulationEngineDatabase& population_battleground_db();
+PopulationEngineDatabase& population_kvm_db();
 PopulationEngineDatabase& population_vendor_pop_db();
 PopulationEngineDatabase& population_shared_db();
 PopulationSkillDatabase& population_skill_db();

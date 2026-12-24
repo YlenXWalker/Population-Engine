@@ -54,6 +54,7 @@
 #include "quest.hpp"
 #include "storage.hpp"
 #include "trade.hpp"
+#include "world_event.hpp"
 
 using namespace rathena;
 using namespace rathena::server_map;
@@ -2222,6 +2223,7 @@ void map_deliddb(block_list *bl)
  *------------------------------------------*/
 int32 map_quit(map_session_data *sd) {
 	int32 i;
+	chrif_event_depart( sd );
 
 	if (sd->state.keepshop == false) { // Close vending/buyingstore
 		if (sd->state.vending)
@@ -2886,7 +2888,10 @@ int32 map_addinstancemap(int32 src_m, int32 instance_id, bool no_mapflag)
 	dst_map->channel = nullptr;
 	dst_map->mob_delete_timer = INVALID_TIMER;
 
-	if(!no_mapflag)
+	// A new slot has no flags until it either initializes or copies them.
+	if (no_mapflag)
+		dst_map->initMapFlags();
+	else
 		map_data_copy(dst_map, src_map);
 
 	ShowInfo("[Instance] Created map '%s' (%d) from '%s' (%d).\n", dst_map->name, dst_map->m, name, src_map->m);

@@ -96,13 +96,48 @@ static void compile_npc(const char* path) {
 	std::ostringstream content;
 	content << file.rdbuf();
 	const std::string source = content.str();
-	const size_t start = source.find('{');
-	const size_t end = source.rfind('}');
-	require(start != std::string::npos && end > start, "NPC body exists");
-	const std::string body = source.substr(start, end - start + 1);
-	auto* code = parse_script(body.c_str(), path, 1, 0);
-	require(code != nullptr, path);
-	script_free_code(code);
+	int depth = 0, compiled = 0;
+	size_t block_start = 0;
+	for (size_t i = 0; i < source.size(); ++i) {
+		const char ch = source[i];
+		if (ch == '/' && i + 1 < source.size() && source[i + 1] == '/') {
+			while (i < source.size() && source[i] != '\n')
+				++i;
+			continue;
+		}
+		if (ch == '/' && i + 1 < source.size() && source[i + 1] == '*') {
+			i += 2;
+			while (i + 1 < source.size() && !(source[i] == '*' && source[i + 1] == '/'))
+				++i;
+			++i;
+			continue;
+		}
+		if (ch == '"') {
+			++i;
+			while (i < source.size() && source[i] != '"') {
+				if (source[i] == '\\' && i + 1 < source.size())
+					++i;
+				++i;
+			}
+			continue;
+		}
+		if (ch == '{') {
+			if (depth == 0)
+				block_start = i;
+			++depth;
+		} else if (ch == '}') {
+			--depth;
+			require(depth >= 0, path);
+			if (depth == 0) {
+				const std::string body = source.substr(block_start, i - block_start + 1);
+				auto* code = parse_script(body.c_str(), path, 1, 0);
+				require(code != nullptr, path);
+				script_free_code(code);
+				++compiled;
+			}
+		}
+	}
+	require(depth == 0 && compiled > 0, path);
 	std::cout << "PASS: production script compiler accepts " << path << std::endl;
 }
 
@@ -175,7 +210,56 @@ static void check_arena_elimination(map_session_data* sd) {
 	std::cout << "PASS: production arena knockouts stay dead, reject resurrection and resolve victory/defeat/forfeit" << std::endl;
 }
 
+static void check_private_arena_instances() {
+	// The fixture has two town maps and the registered PvP template at map 2.
+	map_num = 3;
+	do_init_instance();
+	require(instance_search_db_name("Population Arena") != nullptr, "native instance loader accepts the PvP template");
+
+	map_session_data players[2]{};
+	for (int i = 0; i < 2; ++i) {
+		auto& sd = players[i];
+		sd.type = BL_PC;
+		sd.id = sd.status.account_id = 2000100 + i;
+		sd.status.char_id = 150100 + i;
+		sd.state.active = sd.state.pc_loaded = true;
+		sd.m = 0;
+		sd.mapindex = warp_map_indexes[0];
+		sd.x = sd.y = 22;
+		unit_dataset(&sd);
+		map_addiddb(&sd);
+		require(map_addblock(&sd) == 0, "real roster member is attached to the town");
+		const char* error = population_engine_arena_register(sd, {0});
+		require(!*error, error);
+	}
+	require(instances.size() == 2, "registrations own two simultaneous native instances");
+	std::vector<int16> maps;
+	for (const auto& [id, instance] : instances) {
+		require(population_engine_arena_is_private(id) && instance->map.size() == 1, "each fight owns one private map");
+		const int16 mid = instance->map.front().m;
+		maps.push_back(mid);
+		require(mid != 2 && map[mid].instance_id == id && map[mid].cell != map[2].cell, "match terrain is cloned");
+		require(map_getmapflag(mid, MF_PVP) == 0 && map_getmapflag(mid, MF_GVG) == 0,
+			"fresh NoMapFlag instances have initialized flags");
+		require(map_setmapflag(mid, MF_PVP, true) && map_getmapflag(mid, MF_PVP) == 1,
+			"the arena setup can enable PvP on a fresh clone");
+		require(pc_setpos(&players[0], map[mid].index, 22, 22, CLR_TELEPORT) == SETPOS_NO_MAPSERVER,
+			"pc_setpos rejects direct warps while the match is waiting");
+	}
+	require(maps[0] != maps[1], "private map IDs differ");
+	for (auto& sd : players) {
+		require(population_engine_arena_cancel(sd), "registrant can destroy their native instance");
+		map_delblock(&sd);
+		map_deliddb(&sd);
+	}
+	require(instances.empty() && !map[maps[0]].cell && !map[maps[1]].cell, "cancellation removes both cloned maps");
+	do_final_instance();
+	map_num = 2;
+	std::cout << "PASS: native private arena creation, direct-warp rejection and destruction isolate two registrations" << std::endl;
+}
+
 static void check_arena_map_rallies() {
+	const std::vector<std::string> templates = {"pvp_y_1-1", "p_track01", "1@ge_st"};
 	std::map<std::string, std::tuple<int, int, std::vector<uint8>>> cached;
 #ifdef RENEWAL
 	const char* mode_cache = "db/re/map_cache.dat";
@@ -196,7 +280,7 @@ static void check_arena_map_rallies() {
 			const int width = u16(cursor+12), height = u16(cursor+14);
 			const uint32 length = u32(cursor+16); cursor += 20;
 			require(cursor + length <= bytes.size(), "map cache entry data is complete");
-			if (std::string(name).find("pvp_y_1-") == 0) {
+			if (std::find(templates.begin(), templates.end(), name) != templates.end()) {
 				std::vector<uint8> cells(width*height);
 				unsigned long size = static_cast<unsigned long>(cells.size());
 				require(decode_zip(cells.data(), &size, bytes.data()+cursor, length) == 0 && size == cells.size(),
@@ -206,11 +290,13 @@ static void check_arena_map_rallies() {
 			cursor += length;
 		}
 	}
-	for (int i = 1; i <= 5; ++i) {
-		const std::string name = "pvp_y_1-" + std::to_string(i);
-		require(cached.count(name) != 0, "all five arena maps are cached");
+	for (const auto& name : templates) {
+		require(cached.count(name) != 0, "all private arena templates are cached");
 		auto& [width, height, cells] = cached[name];
 		auto& md = map[2]; md.m = 2; md.xs = width; md.ys = height;
+		constexpr int map_block_size = 8; // BLOCK_SIZE is private to map.cpp.
+		md.bxs = (width + map_block_size - 1) / map_block_size;
+		md.bys = (height + map_block_size - 1) / map_block_size;
 		safestrncpy(md.name, name.c_str(), sizeof(md.name)); md.index = mapindex_name2id(name.c_str());
 		md.cell = new mapcell[width*height]{};
 		for (int cell = 0; cell < width*height; ++cell)
@@ -220,9 +306,11 @@ static void check_arena_map_rallies() {
 		require(population_engine_arena_rally(name.c_str(), 1, bx, by) &&
 			population_engine_arena_rally(name.c_str(), 2, ax, ay), "actual arena has valid team rallies");
 		require(path_search_long(nullptr, 2, ax, ay, bx, by, CELL_CHKWALL), "actual arena rally lane is visible");
+		if (name == "pvp_y_1-1")
+			check_private_arena_instances();
 		delete[] md.cell; md.cell = nullptr;
 	}
-	std::cout << "PASS: all five shipped arena map caches provide valid opposing team rallies" << std::endl;
+	std::cout << "PASS: all three private arena templates provide valid opposing team rallies" << std::endl;
 }
 
 static void check_clientless_warps() {
@@ -327,22 +415,33 @@ int main(int argc, char** argv) {
 	constant_db.load();
 	script_hardcoded_constants();
 
-	for (const char* name : {"population_companion_recruit", "population_companion_dismiss", "population_hangout_spawn"}) {
+	for (const char* name : {
+		"population_companion_recruit", "population_companion_dismiss", "population_hangout_spawn",
+		"population_arena_check", "population_arena_register", "population_arena_cancel",
+		"worldevent_enabled", "worldevent_join", "worldevent_lms_start", "worldevent_population_alive",
+		"bg_population_objectives", "bg_team_map",
+		"woe_se_population_start", "woe_population_start", "population_siege_start", "population_siege_stop"}) {
 		const int id = search_str(name);
 		require(id >= LABEL_START && str_data[id].type == C_FUNC, name);
 	}
-	std::cout << "PASS: all companion and hangout builtins are registered" << std::endl;
+	std::cout << "PASS: all companion, arena, event, battleground and siege builtins are registered" << std::endl;
 	compile_npc("npc/custom/population/companions.txt");
 	compile_npc("npc/custom/population/arena.txt");
+	compile_npc("npc/custom/population/event_manager.txt");
+	compile_npc("npc/custom/population/horn_woe.txt");
 
 	require(job_db.load(), "job database loads");
 	require(item_db.load(), "item database loads");
 	require(population_shared_db().load(), "shared population gear loads");
 	require(population_engine_db().load(), "main population database loads");
 	require(population_pvp_db().load(), "arena population database loads");
+	require(population_battleground_db().load(), "battleground population database loads");
+	require(population_kvm_db().load(), "lower KVM population database loads");
 	require(population_vendor_pop_db().load(), "vendor population database loads");
 	require(population_spawn_db().load(), "population spawn database loads");
 	require(population_engine_db().size() >= 20, "ambient job profiles load");
+	require(!population_battleground_db().empty(), "battleground job profiles load");
+	require(!population_kvm_db().empty(), "lower KVM job profiles load");
 #ifdef RENEWAL
 	require(population_engine_db().jobs_with_profile("third_jobs").size() == 26, "Renewal main third-job catalog loads");
 	require(population_pvp_db().jobs_with_profile("third_jobs").size() == 26, "Renewal arena third-job catalog loads");

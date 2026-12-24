@@ -3,13 +3,25 @@
 
 #include "battleground.hpp"
 
+#include <algorithm>
+#include <array>
+#include <climits>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <string_view>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 
 #include <common/cbasetypes.hpp>
 #include <common/malloc.hpp>
+#include <common/mapindex.hpp>
 #include <common/nullpo.hpp>
 #include <common/random.hpp>
 #include <common/showmsg.hpp>
+#include <common/socket.hpp>
 #include <common/strlib.hpp>
 #include <common/timer.hpp>
 #include <common/utilities.hpp>
@@ -18,13 +30,22 @@
 #include "clif.hpp"
 #include "guild.hpp"
 #include "homunculus.hpp"
+#include "instance.hpp"
+#include "map.hpp"
 #include "mapreg.hpp"
 #include "mercenary.hpp"
 #include "mob.hpp"
 #include "npc.hpp"
 #include "party.hpp"
+#include "path.hpp"
 #include "pc.hpp"
 #include "pet.hpp"
+#include "population_engine.hpp"
+#include "population_engine/population_config.hpp"
+#include "script.hpp"
+#include "skill.hpp"
+#include "status.hpp"
+#include "unit.hpp"
 
 using namespace rathena;
 
@@ -32,6 +53,57 @@ BattlegroundDatabase battleground_db;
 std::unordered_map<int32, std::shared_ptr<s_battleground_data>> bg_team_db;
 std::vector<std::shared_ptr<s_battleground_queue>> bg_queues;
 int32 bg_queue_count = 1;
+// Several queue definitions can refer to the same arena.
+static std::unordered_set<uint16> bg_reserved_maps;
+
+#define BLUE_SKULL 8965
+#define RED_SKULL 8966
+
+#include "battleground_population.inc"
+
+static BgPopulationMode bg_population_queue_mode( const s_battleground_map& map ){
+	const int16 map_id = map_mapindex2mapid( map.mapindex );
+	if( map_id < 0 )
+		return BgPopulationMode::none;
+	// The queue database pads event names to EVENT_NAME_LENGTH.
+	const std::string_view event( map.bgcallscript.c_str() );
+	const auto* kvm = bg_population_kvm_arena( map_id );
+	if( kvm && event == kvm->start_event && npc_name2id( kvm->npc_name ) )
+		return BgPopulationMode::kvm;
+	const auto* objective = bg_population_objective_arena( map_id );
+	if( objective && event == objective->start_event && npc_name2id( objective->npc_name ) )
+		return objective->mode;
+	if( event == "Flavius_TD::OnStart" && npc_name2id( "Flavius_TD" ) )
+		return BgPopulationMode::deathmatch;
+	if( event == "Flavius_CTF::OnStart" && npc_name2id( "Flavius_CTF" ) )
+		return BgPopulationMode::ctf;
+	if( event == "Flavius_SC::OnStart" && npc_name2id( "Flavius_SC" ) )
+		return BgPopulationMode::stone_control;
+	if( event == "Tierra_DOM::OnStart" && npc_name2id( "Tierra_DOM" ) )
+		return BgPopulationMode::domination;
+	if( event == "Tierra_TI::OnStart" && npc_name2id( "Tierra_TI" ) )
+		return BgPopulationMode::double_inferno;
+	if( event == "Tierra_Boss::OnStart" && npc_name2id( "Tierra_Boss" ) )
+		return BgPopulationMode::bossnia;
+	const std::string_view name( map_mapid2mapname( map_id ) );
+	if( event == "Conquest::OnStart" && npc_name2id( "Conquest" ) &&
+		( name == "schg_cas06" || name == "schg_cas07" || name == "schg_cas08" ||
+			name == "arug_cas06" || name == "arug_cas07" || name == "arug_cas08" ) )
+		return BgPopulationMode::conquest;
+	if( event == "Rush::OnStart" && npc_name2id( "Rush" ) &&
+		( name == "rush_cas01" || name == "rush_cas02" || name == "rush_cas03" || name == "rush_cas04" ) )
+		return BgPopulationMode::rush;
+	return BgPopulationMode::none;
+}
+
+constexpr std::size_t bg_population_min_humans = 2;
+constexpr t_tick bg_population_queue_delay = 5000;
+
+static bool bg_population_queue_supported( const s_battleground_type& bg ){
+	return std::any_of( bg.maps.begin(), bg.maps.end(), []( const auto& map ){
+		return bg_population_queue_mode( map ) != BgPopulationMode::none;
+	} );
+}
 
 const std::string BattlegroundDatabase::getDefaultLocation() {
 	return std::string(db_path) + "/battleground_db.yml";
@@ -264,7 +336,7 @@ uint64 BattlegroundDatabase::parseBodyNode(const ryml::NodeRef& node) {
 
 				if( map_mapindex2mapid( map_entry.mapindex ) < 0 ){
 					// Ignore silently, the map is on another mapserver
-					return 0;
+					continue;
 				}
 			}
 
@@ -388,7 +460,6 @@ uint64 BattlegroundDatabase::parseBodyNode(const ryml::NodeRef& node) {
 					}
 
 					map_entry.id = count++;
-					map_entry.isReserved = false;
 				}
 			}
 
@@ -466,6 +537,8 @@ bool bg_team_delete(int32 bg_id)
 
 	if (bgteam) {
 		for (const auto &pl_sd : bgteam->members) {
+			if (pl_sd.sd == nullptr)
+				continue;
 			bg_send_dot_remove(pl_sd.sd);
 			pl_sd.sd->bg_id = 0;
 		}
@@ -491,8 +564,11 @@ bool bg_team_warp(int32 bg_id, uint16 mapindex, int16 x, int16 y)
 	std::shared_ptr<s_battleground_data> bgteam = util::umap_find(bg_team_db, bg_id);
 
 	if (bgteam) {
-		for (const auto &pl_sd : bgteam->members)
+		for (const auto &pl_sd : bgteam->members) {
+			if (pl_sd.sd == nullptr)
+				continue;
 			pc_setpos(pl_sd.sd, mapindex, x, y, CLR_TELEPORT);
+		}
 
 		return true;
 	}
@@ -547,7 +623,7 @@ bool bg_team_join(int32 bg_id, map_session_data *sd, bool is_queue)
 		guild_send_dot_remove(sd);
 
 		for (const auto &pl_sd : bgteam->members) {
-			if (pl_sd.sd != sd)
+			if (pl_sd.sd && pl_sd.sd != sd && sd->fd > 0)
 				clif_hpmeter_single( *sd, pl_sd.sd->id, pl_sd.sd->battle_status.hp, pl_sd.sd->battle_status.max_hp );
 		}
 
@@ -571,30 +647,47 @@ int32 bg_team_leave(map_session_data *sd, bool quit, bool deserter)
 	if (!sd || !sd->bg_id)
 		return -1;
 
+	const bool population_fighter = sd->pop.bg_fighter;
 	bg_send_dot_remove(sd);
+	if (population_fighter)
+		deserter = false;
 
 	int32 bg_id = sd->bg_id;
 	std::shared_ptr<s_battleground_data> bgteam = util::umap_find(bg_team_db, bg_id);
 
+	std::shared_ptr<s_battleground_type> bg_type_for_deserter;
+	if (deserter) {
+		for (const auto &pair : battleground_db) {
+			for (const auto &it : pair.second->maps) {
+				if (it.mapindex == sd->mapindex) {
+					bg_type_for_deserter = pair.second;
+					break;
+				}
+			}
+			if (bg_type_for_deserter)
+				break;
+		}
+	}
+
 	sd->bg_id = 0;
 
 	if (bgteam) {
-		// Warping members out only applies to the Battleground Queue System
-		if (battle_config.feature_bgqueue) {
-			auto member = bgteam->members.begin();
+		auto member = bgteam->members.begin();
 
-			while (member != bgteam->members.end()) {
-				if (member->sd == sd) {
-					if (member->entry_point.map != 0 && !map_getmapflag(map_mapindex2mapid(member->entry_point.map), MF_NOSAVE))
+		while (member != bgteam->members.end()) {
+			if (member->sd == sd) {
+				// Warping members out only applies to human entrants in the Battleground Queue System
+				if (battle_config.feature_bgqueue && !population_fighter && member->entry_point.map != 0) {
+					if (!map_getmapflag(map_mapindex2mapid(member->entry_point.map), MF_NOSAVE))
 						pc_setpos(sd, member->entry_point.map, member->entry_point.x, member->entry_point.y, CLR_TELEPORT);
 					else
 						pc_setpos( sd, mapindex_name2id( sd->status.save_point.map ), sd->status.save_point.x, sd->status.save_point.y, CLR_TELEPORT ); // Warp to save point if the entry map has no save flag.
+				}
 
-					bgteam->members.erase(member);
-					break;
-				} else
-					member++;
-			}
+				bgteam->members.erase(member);
+				break;
+			} else
+				member++;
 		}
 
 		char output[CHAT_SIZE_MAX];
@@ -609,12 +702,8 @@ int32 bg_team_leave(map_session_data *sd, bool quit, bool deserter)
 		if (!bgteam->logout_event.empty() && quit)
 			npc_event(sd, bgteam->logout_event.c_str(), 0);
 
-		if (deserter) {
-			std::shared_ptr<s_battleground_type> bg = battleground_db.find(bg_id);
-
-			if (bg)
-				sc_start(nullptr, sd, SC_ENTRY_QUEUE_NOTIFY_ADMISSION_TIME_OUT, 100, 1, static_cast<t_tick>(bg->deserter_time) * 1000); // Deserter timer
-		}
+		if (deserter && bg_type_for_deserter)
+			sc_start(nullptr, sd, SC_ENTRY_QUEUE_NOTIFY_ADMISSION_TIME_OUT, 100, 1, static_cast<t_tick>(bg_type_for_deserter->deserter_time) * 1000); // Deserter timer
 
 		return static_cast<int32>( bgteam->members.size() );
 	}
@@ -637,6 +726,15 @@ bool bg_member_respawn(map_session_data *sd)
 	if (bgteam) {
 		if (bgteam->cemetery.map == 0)
 			return false; // Respawn not handled by Core
+
+		if (sd->pop.bg_fighter) {
+			if (bg_population_single_life(*sd))
+				return true;
+			// Generic warp revival can set partial health before status_revive runs.
+			status_revive(sd, 100, 100);
+			pc_setpos(sd, bgteam->cemetery.map, bgteam->cemetery.x, bgteam->cemetery.y, CLR_OUTSIGHT);
+			return true;
+		}
 
 		pc_setpos(sd, bgteam->cemetery.map, bgteam->cemetery.x, bgteam->cemetery.y, CLR_OUTSIGHT);
 		status_revive(sd, 1, 100);
@@ -751,6 +849,8 @@ int32 bg_send_xy_timer_sub(std::shared_ptr<s_battleground_data> bg)
 
 	for (auto &pl_sd : bg->members) {
 		sd = pl_sd.sd;
+		if (sd == nullptr)
+			continue;
 
 		if (sd->x != pl_sd.x || sd->y != pl_sd.y) { // xy update
 			pl_sd.x = sd->x;
@@ -794,6 +894,7 @@ static TIMER_FUNC(bg_on_ready_loopback)
 		return 1;
 	}
 
+	queue->tid_requeue = INVALID_TIMER;
 	std::shared_ptr<s_battleground_type> bg = battleground_db.find(queue->id);
 
 	if (bg) {
@@ -822,7 +923,14 @@ static TIMER_FUNC(bg_on_ready_expire)
 		return 1;
 	}
 
-	std::string bg_name = battleground_db.find(queue->id)->name;
+	std::shared_ptr<s_battleground_type> bg_type = battleground_db.find(queue->id);
+	if (bg_type == nullptr) {
+		ShowError("bg_on_ready_expire: battleground ID %d not in database.\n", queue->id);
+		bg_queue_clear(queue, true);
+		return 1;
+	}
+
+	std::string bg_name = bg_type->name;
 
 	for (const auto &sd : queue->teama_members) {
 		clif_bg_queue_apply_result(BG_APPLY_QUEUE_FINISHED, bg_name.c_str(), sd);
@@ -967,28 +1075,37 @@ bool bg_queue_check_joinable(std::shared_ptr<s_battleground_type> bg, map_sessio
  * @param ended: Whether the Battleground event is complete; players getting prize
  * @return True on success or false otherwise
  */
-bool bg_queue_reservation(const char *name, bool state, bool ended)
-{
-	uint16 mapindex = mapindex_name2id(name);
+bool bg_queue_reservation( const char* name, bool state, bool ended ){
+	const uint16 mapindex = mapindex_name2id( name );
+	if( !mapindex )
+		return false;
 
-	for (auto &pair : battleground_db) {
-		for (auto &map : pair.second->maps) {
-			if (map.mapindex == mapindex) {
-				map.isReserved = state;
-				for (auto &queue : bg_queues) {
-					if (queue->map == &map) {
-						if (ended) // The ended flag is applied from bg_reserve (bg_unbook clears it for the next queue)
-							queue->state = QUEUE_STATE_ENDED;
-						if (!state)
-							bg_queue_clear(queue, true);
-					}
-				}
-				return true;
-			}
+	bool registered = false;
+	for( const auto& entry : battleground_db ){
+		const auto& maps = entry.second->maps;
+		if( std::any_of( maps.begin(), maps.end(), [mapindex]( const auto& map ){ return map.mapindex == mapindex; } ) ){
+			registered = true;
+			break;
 		}
 	}
+	if( !registered )
+		return false;
 
-	return false;
+	for( const auto& queue : bg_queues ){
+		if( !queue->map || queue->map->mapindex != mapindex )
+			continue;
+		if( !state ){
+			bg_queue_clear( queue, true );
+		}else if( ended ){
+			bg_queue_clear( queue, false );
+			queue->state = QUEUE_STATE_ENDED;
+		}
+	}
+	if( state )
+		bg_reserved_maps.insert( mapindex );
+	else
+		bg_reserved_maps.erase( mapindex );
+	return true;
 }
 
 /**
@@ -1172,6 +1289,12 @@ void bg_queue_join_multi(const char *name, map_session_data *sd, std::vector <ma
 	for (const auto &queue : bg_queues) {
 		if (queue->id != bg->id || queue->state == QUEUE_STATE_SETUP_DELAY || queue->state == QUEUE_STATE_ENDED)
 			continue;
+		const bool population_supported = bg_population_queue_supported( *bg );
+		if( queue->state == QUEUE_STATE_ACTIVE && queue->map &&
+			bg_population_has_match( map_mapindex2mapid( queue->map->mapindex ) ) ){
+			clif_bg_queue_apply_result( BG_APPLY_QUEUE_FINISHED, name, sd );
+			return;
+		}
 
 		// Make sure there's enough space on one side to join as a party/guild in this queue
 		if (queue->teama_members.size() + list.size() > bg->max_players && queue->teamb_members.size() + list.size() > bg->max_players) {
@@ -1218,6 +1341,10 @@ void bg_queue_join_multi(const char *name, map_session_data *sd, std::vector <ma
 				pc_set_bg_queue_timer(pl_sd);
 				clif_bg_queue_lobby_notify(name, pl_sd);
 			}
+		} else if( population_supported && queue->state == QUEUE_STATE_SETUP &&
+			( queue->teama_members.size() < queue->required_players || queue->teamb_members.size() < queue->required_players ) ){
+			if( queue->teama_members.size() + queue->teamb_members.size() >= bg_population_min_humans && queue->tid_requeue == INVALID_TIMER )
+				queue->tid_requeue = add_timer( gettick() + bg_population_queue_delay, bg_on_ready_loopback, 0, queue->queue_id );
 		} else if (queue->state == QUEUE_STATE_SETUP && queue->teamb_members.size() >= bg->required_players && queue->teama_members.size() >= bg->required_players) // Enough players have joined
 			bg_queue_on_ready(name, queue);
 
@@ -1255,7 +1382,7 @@ void bg_queue_clear(std::shared_ptr<s_battleground_queue> queue, bool ended)
 
 	if (ended) {
 		if (queue->map != nullptr) {
-			queue->map->isReserved = false; // Remove reservation to free up for future queue
+			bg_reserved_maps.erase( queue->map->mapindex );
 			queue->map = nullptr;
 		}
 
@@ -1270,6 +1397,8 @@ void bg_queue_clear(std::shared_ptr<s_battleground_queue> queue, bool ended)
 		queue->teama_members.shrink_to_fit();
 		queue->teamb_members.shrink_to_fit();
 		queue->accepted_players = 0;
+		queue->ready_players = 0;
+		queue->ready_accepted.clear();
 		queue->state = QUEUE_STATE_SETUP;
 	}
 }
@@ -1350,14 +1479,20 @@ bool bg_queue_on_ready(const char *name, std::shared_ptr<s_battleground_queue> q
 		return false;
 	}
 
-	if (queue->teama_members.size() < queue->required_players || queue->teamb_members.size() < queue->required_players)
+	const bool needs_fill = queue->teama_members.size() < queue->required_players || queue->teamb_members.size() < queue->required_players;
+	const auto players = queue->teama_members.size() + queue->teamb_members.size();
+	if( needs_fill && ( players < bg_population_min_humans || !bg_population_queue_supported( *bg ) ) )
 		return false; // Return players to the queue and stop reapplying the timer
 
 	bool map_reserved = false;
 
-	for (auto &map : bg->maps) {
-		if (!map.isReserved) {
-			map.isReserved = true;
+	for (std::size_t offset = 0; offset < bg->maps.size(); ++offset) {
+		auto &map = bg->maps[(bg->next_map + offset) % bg->maps.size()];
+		const int16 map_id = map_mapindex2mapid( map.mapindex );
+		if( map_id < 0 || bg_population_has_match( map_id ) ||
+			( needs_fill && bg_population_queue_mode( map ) == BgPopulationMode::none ) )
+			continue;
+		if (bg_reserved_maps.insert(map.mapindex).second) {
 			map_reserved = true;
 			queue->map = &map;
 			break;
@@ -1365,11 +1500,19 @@ bool bg_queue_on_ready(const char *name, std::shared_ptr<s_battleground_queue> q
 	}
 
 	if (!map_reserved) { // All the battleground maps are reserved. Set a timer to check for an open battleground every 10 seconds.
-		queue->tid_requeue = add_timer(gettick() + 10000, bg_on_ready_loopback, 0, (intptr_t)queue->queue_id);
+		if (queue->tid_requeue == INVALID_TIMER)
+			queue->tid_requeue = add_timer(gettick() + 10000, bg_on_ready_loopback, 0, (intptr_t)queue->queue_id);
 		return false;
 	}
 
+	if (queue->tid_requeue != INVALID_TIMER) {
+		delete_timer(queue->tid_requeue, bg_on_ready_loopback);
+		queue->tid_requeue = INVALID_TIMER;
+	}
 	queue->state = QUEUE_STATE_SETUP_DELAY;
+	queue->accepted_players = 0;
+	queue->ready_players = static_cast<int32>( players );
+	queue->ready_accepted.clear();
 	queue->tid_expire = add_timer(gettick() + 20000, bg_on_ready_expire, 0, (intptr_t)queue->queue_id);
 
 	for (const auto &sd : queue->teama_members)
@@ -1479,7 +1622,7 @@ bool bg_mapflag_check(std::shared_ptr<s_battleground_queue> queue) {
 
 		// Free map to avoid creating a reservation delay
 		if (queue->map != nullptr) {
-			queue->map->isReserved = false;
+			bg_reserved_maps.erase( queue->map->mapindex );
 			queue->map = nullptr;
 		}
 
@@ -1510,13 +1653,25 @@ void bg_queue_on_accept_invite(map_session_data *sd)
 		return;
 	}
 
+	if (queue->map == nullptr) {
+		ShowError("bg_queue_on_accept_invite: queue %d has no map assigned.\n", queue->queue_id);
+		return;
+	}
+
+	if( queue->state == QUEUE_STATE_SETUP_DELAY ){
+		const uint32 character = sd->status.char_id;
+		auto& accepted = queue->ready_accepted;
+		if( std::find( accepted.begin(), accepted.end(), character ) != accepted.end() )
+			return;
+		accepted.push_back( character );
+	}
 	queue->accepted_players++;
 	clif_bg_queue_ack_lobby(true, mapindex_id2name(queue->map->mapindex), mapindex_id2name(queue->map->mapindex), sd);
 
 	if (queue->state == QUEUE_STATE_ACTIVE) // Battleground is already active
 		bg_join_active(sd, queue);
 	else if (queue->state == QUEUE_STATE_SETUP_DELAY) {
-		if (queue->accepted_players == queue->required_players * 2) {
+		if (queue->accepted_players == queue->ready_players) {
 			if (queue->tid_expire != INVALID_TIMER) {
 				delete_timer(queue->tid_expire, bg_on_ready_expire);
 				queue->tid_expire = INVALID_TIMER;
@@ -1526,7 +1681,12 @@ void bg_queue_on_accept_invite(map_session_data *sd)
 			if (battle_config.bgqueue_nowarp_mapflag > 0 && bg_mapflag_check(queue))
 				return;
 
-			queue->tid_start = add_timer(gettick() + battleground_db.find(queue->id)->start_delay * 1000, bg_on_ready_start, 0, (intptr_t)queue->queue_id);
+			std::shared_ptr<s_battleground_type> bgt = battleground_db.find(queue->id);
+			if (bgt == nullptr) {
+				ShowError("bg_queue_on_accept_invite: battleground ID %d not in database.\n", queue->id);
+				return;
+			}
+			queue->tid_start = add_timer(gettick() + bgt->start_delay * 1000, bg_on_ready_start, 0, (intptr_t)queue->queue_id);
 		}
 	}
 }
@@ -1552,7 +1712,26 @@ void bg_queue_start_battleground(std::shared_ptr<s_battleground_queue> queue)
 	if (battle_config.bgqueue_nowarp_mapflag > 0 && bg_mapflag_check(queue))
 		return;
 
+	const auto players = queue->teama_members.size() + queue->teamb_members.size();
+	if( !queue->map || players != queue->ready_players || !players ){
+		bg_queue_clear( queue, true );
+		return;
+	}
+	const auto ready = [&]( const auto* sd ){
+		return sd && !sd->bg_id && sd->bg_queue_id == queue->queue_id && sd->prev && session_isActive( sd->fd );
+	};
+	if( !std::all_of( queue->teama_members.begin(), queue->teama_members.end(), ready ) ||
+		!std::all_of( queue->teamb_members.begin(), queue->teamb_members.end(), ready ) ){
+		bg_queue_clear( queue, true );
+		return;
+	}
 	uint16 map_idx = queue->map->mapindex;
+	const auto population_mode = bg_population_queue_mode( *queue->map );
+	const bool needs_fill = queue->teama_members.size() < queue->required_players || queue->teamb_members.size() < queue->required_players;
+	if( needs_fill && ( population_mode == BgPopulationMode::none || players < bg_population_min_humans ) ){
+		bg_queue_clear( queue, true );
+		return;
+	}
 	int32 bg_team_1 = bg_create(map_idx, &queue->map->team1);
 	int32 bg_team_2 = bg_create(map_idx, &queue->map->team2);
 
@@ -1566,8 +1745,23 @@ void bg_queue_start_battleground(std::shared_ptr<s_battleground_queue> queue)
 		bg_team_join(bg_team_2, sd, true);
 	}
 
+	const bool lower_kvm = population_mode == BgPopulationMode::kvm && bg->max_lvl < 80;
+	if( needs_fill && !bg_population_fill( population_mode, map_mapindex2mapid( map_idx ), bg_team_1, bg_team_2,
+		queue->required_players, queue->required_players, lower_kvm ? bg->min_lvl : 0, lower_kvm ? bg->max_lvl : 0 ) ){
+		for( const auto* sd : queue->teama_members )
+			clif_displaymessage( sd->fd, "The Battleground could not fill its roster." );
+		for( const auto* sd : queue->teamb_members )
+			clif_displaymessage( sd->fd, "The Battleground could not fill its roster." );
+		bg_team_delete( bg_team_1 );
+		bg_team_delete( bg_team_2 );
+		bg_queue_clear( queue, true );
+		return;
+	}
+
 	mapreg_setreg(add_str(queue->map->team1.bg_id_var.c_str()), bg_team_1);
 	mapreg_setreg(add_str(queue->map->team2.bg_id_var.c_str()), bg_team_2);
+	if( bg_population_castle_mode( population_mode ) )
+		bg->next_map = ( queue->map - bg->maps.data() + 1 ) % bg->maps.size();
 	npc_event_do(queue->map->bgcallscript.c_str());
 	queue->state = QUEUE_STATE_ACTIVE;
 
@@ -1608,6 +1802,9 @@ void do_init_battleground(void)
 			bg_queue_create(bg.first, bg.second->required_players);
 	}
 
+	add_timer_func_list(bg_population_tick, "bg_population_tick");
+	if (map_mapname2mapid("bat_room") >= 0)
+		add_timer_interval(gettick() + 300, bg_population_tick, 0, 0, 300);
 	add_timer_func_list(bg_send_xy_timer, "bg_send_xy_timer");
 	add_timer_func_list(bg_on_ready_loopback, "bg_on_ready_loopback");
 	add_timer_func_list(bg_on_ready_expire, "bg_on_ready_expire");
@@ -1620,4 +1817,16 @@ void do_init_battleground(void)
  */
 void do_final_battleground(void)
 {
+	std::vector<int32> team_ids;
+	team_ids.reserve(bg_team_db.size());
+	for (const auto &it : bg_team_db)
+		team_ids.push_back(it.first);
+	for (int32 tid : team_ids)
+		bg_team_delete(tid);
+
+	for (auto &queue : bg_queues)
+		bg_queue_clear(queue, true);
+	bg_queues.clear();
+	bg_reserved_maps.clear();
+	bg_population_matches.clear();
 }

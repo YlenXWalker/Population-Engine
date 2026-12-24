@@ -1,0 +1,43 @@
+# This file is a part of rAthena.
+#   Copyright(C) 2021 rAthena Development Team
+#   https://rathena.org - https://github.com/rathena
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <http://www.gnu.org/licenses/>.
+#
+###########################################################################
+# Population Engine Database - Battlegrounds
+###########################################################################
+#
+# Battleground Profile Settings
+#
+# Copy to db/import/population_battleground.yml to override Battlegrounds profiles.
+# List a class under Jobs to add or replace that class's profile.
+# Define custom gear sets before any profile that references them.
+#
+###########################################################################
+# - Profile                 Unique name for a Population Battleground profile.
+#   Jobs:                   Job names mapped to gear-set names, or true for an empty gear set.
+#   Role                    Combat role: none, tank, support or attacker.
+#   BaseLevel               Inclusive [min, max] base level range.
+#   JobLevel                Inclusive [min, max] job level range.
+#   Str/Agi/Vit/Int/Dex/Luk  Inclusive [min, max] stat ranges.
+#
+# See db/population_engine.yml for the remaining profile fields.
+###########################################################################
+
+Header:
+  Type: POPULATION_ENGINE_DB
+  Version: 2
+
+Body: []

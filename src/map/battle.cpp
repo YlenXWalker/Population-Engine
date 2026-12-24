@@ -34,6 +34,7 @@
 #include "pc_groups.hpp"
 #include "pet.hpp"
 #include "population_engine.hpp"
+#include "world_event.hpp"
 #include "./skills/skill_impl.hpp"
 
 using namespace rathena;
@@ -7889,6 +7890,9 @@ int32 battle_check_target( const block_list* src, const block_list* target, int3
 	if( (s_bl = battle_get_master(src)) == nullptr )
 		s_bl = src;
 
+	if( !bg_population_can_fight( *s_bl, *t_bl ) || !population_siege_can_target( *s_bl, *t_bl ) )
+		return 0;
+
 	// Can't hit self and master, but can hit other slaves
 	if (flag&BCT_WOS && (src == target || s_bl == target))
 		return -1;
@@ -8123,6 +8127,16 @@ int32 battle_check_target( const block_list* src, const block_list* target, int3
 			break;
     } //end switch on src master
 
+	// LMS treats all other fighters as opponents, including party and guild members.
+	if( s_bl != t_bl && s_bl->type == BL_PC && t_bl->type == BL_PC && chrif_event_lms_active_map( target->m ) ){
+		const auto& fighter = *static_cast<const map_session_data*>( s_bl );
+		const auto& opponent = *static_cast<const map_session_data*>( t_bl );
+		if( !chrif_event_lms_fighter( fighter ) || !chrif_event_lms_fighter( opponent ) ||
+			pc_isdead( &fighter ) || pc_isdead( &opponent ) || fighter.pop.arena_eliminated || opponent.pop.arena_eliminated )
+			return -1;
+		return ( flag & BCT_ENEMY ) ? 1 : -1;
+	}
+
 	if( (flag&BCT_ALL) == BCT_ALL )
 	{ //All actually stands for all attackable chars, icewall and traps
 		if(target->type&(BL_CHAR|BL_SKILL))
@@ -8181,6 +8195,10 @@ int32 battle_check_target( const block_list* src, const block_list* target, int3
 		{
 			int32 s_guild = status_get_guild_id(s_bl);
 			int32 t_guild = status_get_guild_id(t_bl);
+			if( (flag & (BCT_GUILD | BCT_ENEMY)) != BCT_SAMEGUILD ){
+				s_guild = population_siege_sponsor_guild( s_bl->m, s_guild );
+				t_guild = population_siege_sponsor_guild( t_bl->m, t_guild );
+			}
 			if( !(mapdata->getMapFlag(MF_PVP) && mapdata->getMapFlag(MF_PVP_NOGUILD)) && s_guild && t_guild && (s_guild == t_guild || (!(flag&BCT_SAMEGUILD) && guild_isallied(s_guild, t_guild))) && (!mapdata->getMapFlag(MF_BATTLEGROUND) || sbg_id == tbg_id) )
 				state |= BCT_GUILD;
 			else

@@ -1,0 +1,7 @@
+//===== rAthena Script =======================================
+//= Population Cyr WoE SE
+//===== Description: =========================================
+//= Registers Cyr with the shared Population siege controller.
+//============================================================
+
+-	duplicate(PopulationSE#arug_cas03)	PopulationSE#arug_cas02	-1

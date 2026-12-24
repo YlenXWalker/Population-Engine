@@ -350,7 +350,9 @@ struct PopulationShellBuffSkill {
 /// real players leave this in its default-constructed state.
 struct s_population {
 	std::shared_ptr<PopulationEngine> profile_config;
-	uint32_t companion_owner = 0; ///< Real player's char ID; zero for ambient shells
+	uint32_t companion_owner = 0; ///< Real player's char ID; zero for ambient shells.
+	uint8_t companion_slot = 0;
+	int64_t companion_expires_at = 0; ///< Absolute expiry shared with the owner's registry.
 	std::string post_key;
 	std::vector<PopulationShellCombatSkill> attack_skills; ///< Offensive skill rotation (not `ca.autocombatskills` / not autosupport).
 	std::vector<PopulationShellBuffSkill>   buff_skills;   ///< Self-buff maintenance list (Target:1 from population_skill_db.yml).
@@ -369,10 +371,19 @@ struct s_population {
 	uint8_t  behavior_base       = 2;  ///< Original configured behavior (for daily cycle restore).
 	int8_t   arena_team          = 0;  ///< PvP arena team (0=not in arena, 1=teamA, 2=teamB). Set by population_arena_start.
 	uint32_t arena_owner         = 0;  ///< Real participant char ID (zero for ownerless scripted arenas).
-	bool     arena_eliminated    = false; ///< Single-life arena death latch; never cleared by revival.
+	bool     arena_eliminated    = false; ///< Single-life match death latch; never cleared by revival.
+	uint64_t event_run           = 0;  ///< Owning Event Manager run, or zero for other shells.
+	uint64_t event_member        = 0;  ///< Admitted Event Manager run for real players.
+	uint64_t event_reservation   = 0;  ///< Pending Event Manager reservation for real players.
+	uint8_t  event_type          = 0;  ///< Active Event Manager event type for real players.
+	bool     event_joining       = false; ///< Deferred Event Manager warp request for real players.
+	bool bg_fighter = false; ///< Population slot in a regular Battleground.
+	bool siege_fighter = false; ///< Transient participant owned by a Population siege.
+	bool siege_retiring = false; ///< Reject warps while the siege controller detaches this shell.
+	t_tick match_chat_at = 0; ///< Earliest next combat line in a managed match.
 	t_tick   arena_group_move_tick = 0; ///< Formation movement retry throttle.
 	int8_t   role                = 0;  ///< Combat role (0=none, 1=tank, 2=support, 3=attacker). From Role: in population_engine.yml.
-	uint8_t  db_source           = 0;  ///< PopulationDbSource (0=Main, 1=Pvp, 2=Vendor). Set at spawn time so runtime lookups can find the correct DB.
+	uint8_t  db_source           = 0;  ///< PopulationDbSource for runtime profile lookups.
 	t_tick   last_attacked_tick  = 0;  ///< gettick() when shell last received damage (any source). Powers SelfTargeted condition for PvP / non-mob attackers.
 	uint32_t last_attacker_id    = 0;  ///< id of the last source that damaged this shell (0 if unknown).
 	int      last_damage_received = 0; ///< Largest single-hit damage received (reset on each hit). Powers damagedgt condition.
@@ -380,6 +391,7 @@ struct s_population {
 	uint16_t last_skill_used_on_me = 0; ///< Skill ID of the last skill used AGAINST this shell (set in on_shell_damaged from src unit_data). Powers skillused condition.
 	t_tick   last_skill_used_on_me_tick = 0; ///< Tick when last_skill_used_on_me was recorded. Used for 3s stale window in SkillUsed condition eval.
 	t_tick   safetywall_kited_since = 0; ///< Tick when target first became unreachable while standing on SC_SAFETYWALL (0 = not kited). Used to abandon the wall after 4s so the bot can chase.
+	t_tick   last_combat_tick     = 0; ///< Tick when shell was last driven by real-PC proximity or arena combat timer.
 
 	// -------------------------------------------------------------------------
 	// Standalone movement / combat runtime state

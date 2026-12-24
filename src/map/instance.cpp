@@ -24,6 +24,7 @@
 #include "npc.hpp"
 #include "party.hpp"
 #include "pc.hpp"
+#include "population_engine.hpp"
 
 using namespace rathena;
 
@@ -938,6 +939,8 @@ bool instance_destroy(int32 instance_id)
 	if (!idata)
 		return false;
 
+	population_engine_arena_on_instance_destroy(instance_id);
+
 	map_session_data *sd;
 	struct party_data *pd;
 	std::shared_ptr<MapGuild> gd;
@@ -1225,6 +1228,8 @@ bool instance_delusers(int32 instance_id)
 void do_reload_instance(void)
 {
 	for (const auto &it : instances) {
+		if (population_engine_arena_restore_instance_flags(it.first))
+			continue;
 		std::shared_ptr<s_instance_data> idata = it.second;
 
 		if (!idata || idata->map.empty())

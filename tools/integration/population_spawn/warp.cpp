@@ -1,5 +1,7 @@
 #include "test_common.hpp"
 
+#include <cassert>
+
 enum class LocalNavState { DirectAdvance, WallFollow };
 struct map_session_data {
 	int id = 5000001, m = 1, mapindex = 2, x = 40, y = 50;
@@ -7,7 +9,12 @@ struct map_session_data {
 	bool invisible = false;
 	struct { uint32 account_id = 5000001; int party_id = 7; } status;
 	struct { bool changemap = true, connect_new = true, warping = true, rewarp = true, debug_remove_map = true; } state;
-	struct { t_tick canmove_tick = 9000; } ud;
+	std::vector<int> npc_ontouch_, areanpc;
+	struct {
+		t_tick canmove_tick = 9000;
+		int walktimer = -1;
+		struct { int path_len, path_pos; } walkpath{4, 1};
+	} ud;
 	struct {
 		uint32 companion_owner = 42;
 		bool combat_active = true;
@@ -45,14 +52,47 @@ void population_engine_shell_index_mark_dirty() { ++dirtied; }
 void clif_spawn(map_session_data*) { ++spawns; calls.push_back("spawn"); }
 void party_send_movemap(map_session_data*) { ++party_updates; calls.push_back("party"); }
 void clif_party_hp(map_session_data&) { ++hp_updates; calls.push_back("hp"); }
+#define INVALID_TIMER -1
+#define CELL_CHKNPC 1
+bool move_on_touch = false, move_on_queued_touch = false;
+int touch_calls = 0;
+int map_getcell(int m, int x, int y, int flag) {
+	CHECK(flag == CELL_CHKNPC);
+	return (m == 0 && x == 120 && y == 115) || (m == 1 && x == 100 && y == 98);
+}
+void npc_touchnext_areanpc(map_session_data* sd, bool);
+void npc_touch_area_allnpc(map_session_data* sd, int m, int x, int y);
 
 // @production
+
+void sphinx_warp(map_session_data* sd) {
+	--maps[sd->m].users;
+	--maps[sd->m].users_pvp;
+	sd->prev = nullptr;
+	sd->m = 1 - sd->m;
+	sd->mapindex = sd->m + 1;
+	sd->x = sd->m ? 100 : 120;
+	sd->y = sd->m ? 99 : 116;
+	assert(population_engine_complete_shell_warp(sd));
+}
+void npc_touchnext_areanpc(map_session_data* sd, bool) {
+	if (move_on_queued_touch)
+		sphinx_warp(sd);
+}
+void npc_touch_area_allnpc(map_session_data* sd, int m, int x, int y) {
+	++touch_calls;
+	assert(m == sd->m && x == sd->x && y == sd->y);
+	if (move_on_touch)
+		sphinx_warp(sd);
+}
 
 void reset(map_session_data& sd) {
 	sd = map_session_data{}; current = &sd;
 	registered = true; block_failure = map_missing = false;
 	maps[0] = {}; maps[1] = {};
 	blocks = spawns = mob_spawns = party_updates = hp_updates = dirtied = resets = 0;
+	move_on_touch = move_on_queued_touch = false;
+	touch_calls = 0;
 	calls.clear();
 }
 
@@ -104,5 +144,23 @@ int main() {
 	reset(sd); sd.invisible = true; sd.status.party_id = 0; maps[1].users = 2;
 	CHECK(population_engine_complete_shell_warp(&sd));
 	CHECK(maps[1].users == 3 && maps[1].users_pvp == 0 && mob_spawns == 0 && party_updates == 0);
+
+	// The landing is one cell beyond the reverse trigger. An old walk step
+	// must never carry the synthetic actor back across it after reattachment.
+	for (int m : {0, 1}) {
+		reset(sd); sd.prev = &sd; sd.m = m; sd.mapindex = m + 1;
+		sd.x = m ? 100 : 120; sd.y = m ? 98 : 115;
+		maps[m].users = maps[m].users_pvp = 1;
+		CHECK(unit_pc_touch_cell(sd, m, sd.x, sd.y) && touch_calls == 1);
+		move_on_touch = true;
+		CHECK(!unit_pc_touch_cell(sd, m, sd.x, sd.y));
+		CHECK(sd.prev && sd.m == 1 - m && sd.y == (m ? 116 : 99));
+		CHECK(sd.ud.walkpath.path_len == 0 && sd.ud.walktimer == INVALID_TIMER);
+		CHECK(maps[0].users + maps[1].users == 1);
+	}
+	reset(sd); sd.prev = &sd; sd.m = 0; sd.x = 120; sd.y = 115;
+	maps[0].users = maps[0].users_pvp = 1;
+	sd.npc_ontouch_.push_back(1); move_on_queued_touch = true;
+	CHECK(!unit_pc_touch_cell(sd, 0, 120, 115) && touch_calls == 0 && sd.m == 1);
 	return 0;
 }

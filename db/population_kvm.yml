@@ -1,0 +1,235 @@
+# This file is a part of rAthena.
+#   Copyright(C) 2021 rAthena Development Team
+#   https://rathena.org - https://github.com/rathena
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <http://www.gnu.org/licenses/>.
+#
+###########################################################################
+# Population Engine Database - Lower KVM
+###########################################################################
+#
+# Lower KVM Profile Settings
+#
+# These profiles fill the native lower KVM queues. A profile's complete
+# BaseLevel range must fit the selected queue's level limits.
+# Each Jobs entry names the gear set for that class.
+#
+###########################################################################
+# - Profile                 Unique name for a Population KVM profile.
+#   Jobs:                   Job names mapped to named gear sets.
+#   BaseLevel               Inclusive [min, max]; the full range must fit the queue.
+#   JobLevel                Inclusive [min, max] job level range.
+#   Role                    Combat role: none, tank, support or attacker.
+#
+# See db/population_engine.yml for the remaining profile fields.
+###########################################################################
+
+Header:
+  Type: POPULATION_ENGINE_DB
+  Version: 2
+
+Body:
+  - GearSetName: kvm_blade
+    Weapon: [Blade]
+    Armor: [Chain_Mail]
+    Garment: [Muffler]
+    Shoes: [Boots]
+    Shield: [Guard]
+
+  - GearSetName: kvm_mace
+    Weapon: [Mace]
+    Armor: [Coat]
+    Garment: [Muffler]
+    Shoes: [Shoes]
+    Shield: [Guard]
+
+  - GearSetName: kvm_dagger
+    Weapon: [Main_Gauche]
+    Armor: [Coat]
+    Garment: [Muffler]
+    Shoes: [Shoes]
+    Shield: [Guard]
+
+  - GearSetName: kvm_composite_bow
+    Weapon: [Composite_Bow]
+    Armor: [Coat]
+    Garment: [Muffler]
+    Shoes: [Shoes]
+
+  - GearSetName: kvm_arc_wand
+    Weapon: [Arc_Wand]
+    Armor: [Coat]
+    Garment: [Muffler]
+    Shoes: [Shoes]
+    Shield: [Guard]
+
+  - GearSetName: kvm_two_handed_sword
+    Weapon: [Two_Hand_Sword]
+    Armor: [Chain_Mail]
+    Garment: [Muffler]
+    Shoes: [Boots]
+
+  - GearSetName: kvm_rod
+    Weapon: [Rod]
+    Armor: [Coat]
+    Garment: [Muffler]
+    Shoes: [Shoes]
+    Shield: [Guard]
+
+  - GearSetName: kvm_katar
+    Weapon: [Katar]
+    Armor: [Coat]
+    Garment: [Muffler]
+    Shoes: [Shoes]
+
+  - GearSetName: kvm_hunter_bow
+    Weapon: [Hunter_Bow]
+    Armor: [Coat]
+    Garment: [Muffler]
+    Shoes: [Shoes]
+
+  - Profile: kvm_under_60_frontline
+    Role: tank
+    Jobs:
+      Swordsman: kvm_blade
+    BaseLevel: [48, 58]
+    JobLevel: [30, 42]
+    Str: [38, 48]
+    Agi: [15, 25]
+    Vit: [40, 52]
+    Int: [5, 12]
+    Dex: [24, 34]
+    Luk: [1, 8]
+
+  - Profile: kvm_under_60_support
+    Role: support
+    Jobs:
+      Acolyte: kvm_mace
+    BaseLevel: [48, 58]
+    JobLevel: [30, 42]
+    Str: [8, 18]
+    Agi: [10, 20]
+    Vit: [23, 34]
+    Int: [44, 56]
+    Dex: [32, 44]
+    Luk: [1, 8]
+
+  - Profile: kvm_under_60_melee
+    Role: attacker
+    Jobs:
+      Thief: kvm_dagger
+    BaseLevel: [48, 58]
+    JobLevel: [30, 42]
+    Str: [36, 48]
+    Agi: [42, 53]
+    Vit: [18, 26]
+    Int: [5, 10]
+    Dex: [28, 36]
+    Luk: [8, 15]
+
+  - Profile: kvm_under_60_ranged
+    Role: attacker
+    Jobs:
+      Archer: kvm_composite_bow
+    BaseLevel: [48, 58]
+    JobLevel: [30, 42]
+    Str: [1, 8]
+    Agi: [35, 48]
+    Vit: [16, 26]
+    Int: [12, 20]
+    Dex: [46, 57]
+    Luk: [5, 10]
+
+  - Profile: kvm_under_60_caster
+    Role: attacker
+    Jobs:
+      Mage: kvm_arc_wand
+    BaseLevel: [48, 58]
+    JobLevel: [30, 42]
+    Str: [1, 8]
+    Agi: [10, 20]
+    Vit: [20, 30]
+    Int: [44, 56]
+    Dex: [36, 46]
+    Luk: [1, 8]
+
+  - Profile: kvm_from_60_frontline
+    Role: tank
+    Jobs:
+      Knight: kvm_two_handed_sword
+    BaseLevel: [68, 78]
+    JobLevel: [34, 48]
+    Str: [54, 66]
+    Agi: [25, 37]
+    Vit: [52, 67]
+    Int: [8, 18]
+    Dex: [36, 50]
+    Luk: [1, 8]
+
+  - Profile: kvm_from_60_support
+    Role: support
+    Jobs:
+      Priest: kvm_rod
+    BaseLevel: [68, 78]
+    JobLevel: [34, 48]
+    Str: [5, 15]
+    Agi: [12, 22]
+    Vit: [38, 53]
+    Int: [60, 74]
+    Dex: [42, 57]
+    Luk: [1, 8]
+
+  - Profile: kvm_from_60_melee
+    Role: attacker
+    Jobs:
+      Assassin: kvm_katar
+    BaseLevel: [68, 78]
+    JobLevel: [34, 48]
+    Str: [52, 67]
+    Agi: [52, 66]
+    Vit: [27, 40]
+    Int: [6, 14]
+    Dex: [39, 51]
+    Luk: [10, 19]
+
+  - Profile: kvm_from_60_ranged
+    Role: attacker
+    Jobs:
+      Hunter: kvm_hunter_bow
+    BaseLevel: [68, 78]
+    JobLevel: [34, 48]
+    Str: [1, 10]
+    Agi: [48, 63]
+    Vit: [25, 37]
+    Int: [13, 22]
+    Dex: [61, 74]
+    Luk: [8, 17]
+
+  - Profile: kvm_from_60_caster
+    Role: attacker
+    Jobs:
+      Wizard: kvm_arc_wand
+      Sage: kvm_arc_wand
+    BaseLevel: [68, 78]
+    JobLevel: [34, 48]
+    Str: [1, 9]
+    Agi: [13, 25]
+    Vit: [30, 44]
+    Int: [57, 73]
+    Dex: [51, 66]
+    Luk: [1, 9]
+
+Footer:
+  Imports:
+  - Path: db/import/population_kvm.yml

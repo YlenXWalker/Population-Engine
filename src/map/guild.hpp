@@ -45,6 +45,9 @@ bool guild_has_permission( map_session_data& sd, enum e_guild_permission permiss
 
 void do_init_guild(void);
 std::shared_ptr<MapGuild> guild_search(int32 guild_id);
+/// Map-local guild records for Population squads, with no char-server registration.
+std::shared_ptr<MapGuild> guild_create_local(int32 guild_id, const char* name, int16 max_members);
+void guild_remove_local(const std::shared_ptr<MapGuild>& guild);
 std::shared_ptr<MapGuild> guild_searchname(const char *str);
 std::shared_ptr<MapGuild> guild_searchnameid(const char *str);
 
@@ -111,6 +114,14 @@ bool guild_agit2_end(void);
 
 bool guild_agit3_start(void);
 bool guild_agit3_end(void);
+
+bool guild_woe_se_castle_active( const char* map );
+int32 guild_woe_se_population_attacker( const char* map );
+bool guild_woe_se_population_start( const char* map, int32 defender );
+void guild_woe_population_start( const char* map );
+void guild_woe_population_stop( const char* map );
+bool guild_woe_preserve_mob( const mob_data& mob );
+void guild_woe_restore_after_reload();
 
 /* guild flag cachin */
 void guild_flag_add(npc_data *nd);

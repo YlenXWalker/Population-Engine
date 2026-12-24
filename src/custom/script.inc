@@ -210,6 +210,52 @@ BUILDIN_FUNC(setkunai)
  *   Releases all arena shells on <map>.
  *------------------------------------------*/
 
+BUILDIN_FUNC(population_arena_check)
+{
+	map_session_data* sd;
+	if (!script_rid2sd(sd))
+		return SCRIPT_CMD_FAILURE;
+	script_pushstrcopy(st, population_engine_arena_check(*sd, script_getnum(st, 2)));
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC(population_arena_register)
+{
+	map_session_data* sd;
+	if (!script_rid2sd(sd))
+		return SCRIPT_CMD_FAILURE;
+	const int size = script_getnum(st, 2);
+	auto* data = script_getdata(st, 3);
+	if (size < 1 || size > 10 || !data_isreference(data) || is_string_variable(reference_getname(data))) {
+		script_pushstrcopy(st, "Invalid arena team or opponent selection.");
+		return SCRIPT_CMD_SUCCESS;
+	}
+	const auto var = reference_getid(data);
+	const auto first = reference_getindex(data);
+	auto* ref = reference_getref(data);
+	std::vector<uint16_t> jobs;
+	jobs.reserve(size);
+	for (int i = 0; i < size; ++i) {
+		const auto job = get_val2_num(st, reference_uid(var, first + i), ref);
+		if (job < 0 || job > UINT16_MAX) {
+			script_pushstrcopy(st, "Invalid arena opponent job.");
+			return SCRIPT_CMD_SUCCESS;
+		}
+		jobs.push_back(static_cast<uint16_t>(job));
+	}
+	script_pushstrcopy(st, population_engine_arena_register(*sd, jobs));
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC(population_arena_cancel)
+{
+	map_session_data* sd;
+	if (!script_rid2sd(sd))
+		return SCRIPT_CMD_FAILURE;
+	script_pushint(st, population_engine_arena_cancel(*sd));
+	return SCRIPT_CMD_SUCCESS;
+}
+
 BUILDIN_FUNC(population_arena_start)
 {
 	const char* map_name = script_getstr(st, 2);
@@ -333,5 +379,221 @@ BUILDIN_FUNC(population_hangout_spawn)
 	const int job = script_getnum(st, 2);
 	// Placement is an administrator tool; ordinary players cannot populate maps.
 	script_pushint(st, pc_get_group_level(sd) >= 99 && job > 0 && job <= UINT16_MAX ? population_engine_hangout_spawn(sd, static_cast<uint16_t>(job)) : 0);
+	return SCRIPT_CMD_SUCCESS;
+}
+
+/*==========================================
+ * Event Manager & Population Event Rounds
+ *------------------------------------------*/
+BUILDIN_FUNC( worldevent_enabled ) {
+	script_pushint( st, chrif_event_enabled() );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( worldevent_type ) {
+	script_pushint( st, chrif_event_type() );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( worldevent_phase ) {
+	script_pushint( st, chrif_event_phase() );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( worldevent_admin ) {
+	map_session_data* sd = nullptr;
+	script_rid2sd( sd );
+	script_pushint(
+		st, chrif_event_admin( sd, static_cast<uint16>( script_getnum( st, 2 ) ), script_getnum( st, 3 ) != 0 ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( worldevent_lms_start ) {
+	chrif_event_lms_start( st->world_event_run );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( worldevent_population_dice ) {
+	chrif_event_population_dice( st->world_event_run, script_getnum( st, 2 ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( worldevent_population_score ) {
+	script_pushint( st, chrif_event_population_score( st->world_event_run ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( worldevent_population_alive ) {
+	script_pushint( st, chrif_event_population_alive( st->world_event_run ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( worldevent_join ) {
+	map_session_data* sd = nullptr;
+	script_rid2sd( sd );
+	script_pushint( st, chrif_event_join( sd, static_cast<uint16>( script_getnum( st, 2 ) ) ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( worldevent_arrived ) {
+	map_session_data* sd = nullptr;
+	script_rid2sd( sd );
+	chrif_event_arrived( sd );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( worldevent_reward ) {
+	map_session_data* sd = nullptr;
+	script_rid2sd( sd );
+	script_pushint( st, chrif_event_reward( sd, st->world_event_run ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( worldevent_complete ) {
+	chrif_event_complete( st->world_event_run );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( worldevent_delay ) {
+	int64 delay = script_getnum64( st, 2 );
+#ifdef INTEGRATION_TEST
+	if( chrif_event_enabled() && std::getenv( "RATHENA_INTEGRATION_TEST" ) )
+		delay = std::max<int64>( 1, delay / 100 );
+#endif
+	script_pushint( st, delay );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+/*==========================================
+ * Population Battlegrounds & WoE Siege
+ *------------------------------------------*/
+BUILDIN_FUNC( bg_population_fill_pvp ) {
+	const int16 map = map_mapname2mapid( "guild_vs3" );
+	const int32 size = script_getnum( st, 4 );
+	script_pushint( st, size > 0 && size <= MAX_BG_MEMBERS &&
+		bg_population_fill( BgPopulationMode::custom_pvp, map, script_getnum( st, 2 ), script_getnum( st, 3 ), size, size ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( bg_population_fill_emperium ) {
+	const int16 map = map_mapname2mapid( "bat_a01" );
+	const int32 size = script_getnum( st, 4 );
+	script_pushint( st, size > 0 && size <= MAX_BG_MEMBERS &&
+		bg_population_fill( BgPopulationMode::custom_emperium, map, script_getnum( st, 2 ), script_getnum( st, 3 ), size, size ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( bg_population_objectives ) {
+	BgPopulationGuardians guardians{};
+	if( script_hasdata( st, 5 ) ){
+		if( !script_hasdata( st, 8 ) ){
+			script_pushint( st, 0 );
+			return SCRIPT_CMD_SUCCESS;
+		}
+		for( std::size_t side = 0; side < guardians.size(); ++side ){
+			for( std::size_t i = 0; i < guardians[side].size(); ++i )
+				guardians[side][i] = script_getnum( st, 5 + side * 2 + i );
+		}
+	}
+	script_pushint( st, bg_population_objectives( script_getnum( st, 2 ), script_getnum( st, 3 ), script_getnum( st, 4 ), guardians ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( bg_population_phase ) {
+	const int32 phase = script_getnum( st, 3 );
+	bg_population_phase( script_getnum( st, 2 ), phase == 1, phase == 2 );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( bg_population_flag ) {
+	bg_population_flag( script_getnum( st, 2 ), script_getnum( st, 3 ), script_getnum( st, 4 ),
+		script_getnum( st, 5 ), script_getnum( st, 6 ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( bg_population_stone ) {
+	bg_population_stone( script_getnum( st, 2 ), script_getnum( st, 3 ), script_getnum( st, 4 ),
+		script_getnum( st, 5 ), script_getnum( st, 6 ), script_getnum( st, 7 ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( bg_population_domination ) {
+	bg_population_domination( script_getnum( st, 2 ), script_getnum( st, 3 ), script_getnum( st, 4 ),
+		script_getnum( st, 5 ), script_getnum( st, 6 ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( bg_population_bossnia ) {
+	script_pushint( st, bg_population_bossnia( script_getnum( st, 2 ), script_getnum( st, 3 ), script_getnum( st, 4 ),
+		script_getnum( st, 5 ) ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( bg_population_castle ) {
+	bg_population_castle( script_getnum( st, 2 ), script_getnum( st, 3 ), script_getnum( st, 4 ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( bg_team_map ) {
+	const auto team = util::umap_find( bg_team_db, script_getnum( st, 2 ) );
+	script_pushconststr( st, team && team->cemetery.map ? mapindex_id2name( team->cemetery.map ) : "" );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( bg_population_fighter ) {
+	map_session_data* sd = nullptr;
+	script_pushint( st, script_rid2sd( sd ) && sd->pop.bg_fighter );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( woe_se_castle_active ) {
+	script_pushint( st, guild_woe_se_castle_active( script_getstr( st, 2 ) ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( woe_se_population_attacker ) {
+	script_pushint( st, guild_woe_se_population_attacker( script_getstr( st, 2 ) ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( woe_se_population_start ) {
+	script_pushint( st, guild_woe_se_population_start( script_getstr( st, 2 ), script_getnum( st, 3 ) ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( woe_population_start ) {
+	guild_woe_population_start( script_getstr( st, 2 ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( woe_population_stop ) {
+	guild_woe_population_stop( script_getstr( st, 2 ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( population_siege_start ) {
+	const int16 map = map_mapname2mapid( script_getstr( st, 2 ) );
+	const int64 duration = script_hasdata( st, 11 ) ? script_getnum( st, 11 ) : population_siege_default_duration_seconds;
+	script_pushint( st, duration > 0 && duration <= INT32_MAX &&
+		population_siege_start( map, script_getnum( st, 3 ), script_getnum( st, 4 ),
+		script_getnum( st, 5 ), script_getnum( st, 6 ), script_getnum( st, 7 ), script_getnum( st, 8 ),
+		script_getnum( st, 9 ), script_getnum( st, 10 ), static_cast<int32>( duration ) ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( population_siege_stop ) {
+	script_pushint( st, population_siege_stop( map_mapname2mapid( script_getstr( st, 2 ) ) ) );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( population_siege_sponsor ) {
+	map_session_data* sd = nullptr;
+	script_pushint( st, script_rid2sd( sd ) ? population_siege_sponsor_guild( sd->m, sd->status.guild_id ) : 0 );
+	return SCRIPT_CMD_SUCCESS;
+}
+
+BUILDIN_FUNC( population_siege_fighter ) {
+	map_session_data* sd = nullptr;
+	script_pushint( st, script_rid2sd( sd ) && sd->pop.siege_fighter );
 	return SCRIPT_CMD_SUCCESS;
 }

@@ -264,6 +264,12 @@ static bool population_shell_is_support_ally(const map_session_data* shell, cons
 	if (!shell || !ally || shell == ally || shell->m != ally->m ||
 		!ally->state.active || ally->state.warping || ally->prev == nullptr || ally->pop.arena_eliminated || status_isdead(*ally))
 		return false;
+	if (shell->pop.bg_fighter || ally->pop.bg_fighter)
+		return shell->bg_id && shell->bg_id == ally->bg_id;
+	if (shell->pop.siege_fighter || ally->pop.siege_fighter) {
+		const int32 sponsor = population_siege_sponsor_guild(shell->m, shell->status.guild_id);
+		return sponsor && sponsor == population_siege_sponsor_guild(ally->m, ally->status.guild_id);
+	}
 	if (shell->pop.arena_team || ally->pop.arena_team)
 		return population_engine_arena_is_ally(shell, ally);
 	const bool same_party = shell->status.party_id != 0 && shell->status.party_id == ally->status.party_id;
@@ -757,7 +763,8 @@ static inline bool pop_skill_cond_satisfied(map_session_data* sd, const SkillT& 
 	return population_shell_skill_condition_ok(sd, sk.condition, sk.cond_value_num, sk.cond_sc_resolved, target_bl);
 }
 
-static void population_shell_pick_attack_skill(map_session_data *sd, uint16 &skill_id, uint16 &skill_lv, block_list* target_bl = nullptr, bool ignore_rate = false, bool ally_only = false)
+static void population_shell_pick_attack_skill(map_session_data *sd, uint16 &skill_id, uint16 &skill_lv,
+	block_list* target_bl = nullptr, bool ignore_rate = false, bool ally_only = false, bool offensive_magic = false)
 {
 	skill_id = 0;
 	skill_lv = 0;
@@ -858,9 +865,16 @@ static void population_shell_pick_attack_skill(map_session_data *sd, uint16 &ski
 			continue;
 		if (ally_only && sk.target != 2)
 			continue;
+		if (offensive_magic && (!target_bl || sk.target != 0 || !sk.rate ||
+			skill_get_type(sk.skill_id) != BF_MAGIC || skill_get_nk(sk.skill_id, NK_NODAMAGE) ||
+			!(skill_get_inf(sk.skill_id) & (INF_ATTACK_SKILL | INF_GROUND_SKILL)) ||
+			!battle_check_range(sd, target_bl, skill_get_range2(sd, sk.skill_id, sk.skill_lv, true))))
+			continue;
 		if (!ignore_rate && sk.rate < 10000) {
 			if (sk.rate == 0) continue;  // rate:0 = permanently disabled slot
 			if (static_cast<uint16_t>(rnd() % 10000) >= sk.rate) {
+				if (offensive_magic)
+					continue;
 				// Rate gate failed — advance cursor past this slot and skip this tick.
 				// This makes Rate a true frequency dial: Rate:7000 fires ~70% of ticks,
 				// not "try this first, fall through to the next skill if it fails".
@@ -975,7 +989,7 @@ static void population_shell_check_unhide(map_session_data *sd, t_tick current_t
 	}
 }
 
-static bool population_shell_cast_expired_self_buffs(map_session_data *sd, t_tick current_tick)
+static bool population_shell_cast_expired_self_buffs(map_session_data *sd, t_tick current_tick, bool allies_only = false)
 {
 	if (!sd || sd->pop.buff_skills.empty())
 		return false;
@@ -991,6 +1005,8 @@ static bool population_shell_cast_expired_self_buffs(map_session_data *sd, t_tic
 	const bool strict_gate = battle_config.population_engine_shell_skill_strict_gate != 0;
 
 	for (const PopulationShellBuffSkill &bs : sd->pop.buff_skills) {
+		if (allies_only && bs.target != 2)
+			continue;
 		// YAML-authoritative: when the class doesn't have the skill learned
 		// (e.g. Monk/Champion using TF_HIDING), use the YAML level directly.
 		const uint16_t plv = pc_checkskill(sd, bs.skill_id);
@@ -1393,6 +1409,16 @@ static void population_shell_combat_process_tick(map_session_data *sd, t_tick cu
 	// Re-snapshot after Tank intercept may have set a new target.
 	const uint32 tid = static_cast<uint32>(pe.target_id);
 
+	const bool is_companion = sd->pop.companion_owner != 0;
+	if (is_companion && !flag_attack_only && do_skills && battle_config.population_engine_shell_attackskill) {
+		if (current_tick >= pe.skill_cd && population_shell_cast_ally_attack_skill(sd, current_tick))
+			return;
+		if (current_tick >= pe.reactive_buff_cd && population_shell_cast_expired_self_buffs(sd, current_tick, true)) {
+			pe.reactive_buff_cd = current_tick + std::max(1, battle_config.population_engine_shell_skill_interval_ms);
+			return;
+		}
+	}
+
 	// Role: Support — if any nearby ally is below 50% HP, halt and let heal/buff CDs fire.
 	// If the ally is more than 3 cells away, walk toward them first.
 	if (shell_role == PopulationRoleType::Support && tid == 0) {
@@ -1421,7 +1447,8 @@ static void population_shell_combat_process_tick(map_session_data *sd, t_tick cu
 	}
 
 	// Ally-targeted attack skills (reactive heals, ally buffs with conditions).
-	if (!flag_attack_only && do_skills && current_tick >= pe.skill_cd && battle_config.population_engine_shell_attackskill) {
+	if (!is_companion && !flag_attack_only && do_skills && current_tick >= pe.skill_cd &&
+		battle_config.population_engine_shell_attackskill) {
 		if (population_shell_cast_ally_attack_skill(sd, current_tick)) {
 			// skill_cd already set inside cast_ally_attack_skill based on actual timing.
 			return;
@@ -1903,7 +1930,7 @@ static void population_shell_apply_daily_cycle(map_session_data *sd)
 /// (Frostnova, Quagmire, Sightblaster, etc.) that the regular poll tick might miss.
 void population_engine_shell_reactive_cast(map_session_data *sd)
 {
-	if (!sd || !sd->state.population_combat)
+	if (!sd || !sd->state.population_combat || sd->pop.event_run || sd->pop.bg_fighter || sd->pop.siege_fighter)
 		return;
 	const t_tick now = gettick();
 	// --- Buff pass (Target:1 and Target:2 skills) ---
@@ -1936,6 +1963,145 @@ void population_engine_shell_reactive_cast(map_session_data *sd)
 			sd->pop.last_cast_skill_id = skill_id;
 		}
 	}
+}
+
+namespace {
+
+constexpr uint16 practice_bolts[] = { MG_FIREBOLT, MG_COLDBOLT, MG_LIGHTNINGBOLT };
+
+bool population_shell_cast_match_attack(map_session_data& shell, const block_list& target,
+	uint16 skill_id, uint16 skill_lv, t_tick tick)
+{
+	if (!skill_id || !population_shell_try_arena_attack(&shell, target.id, skill_id, skill_lv))
+		return false;
+
+	auto& pe = shell.pop;
+	pe.last_cast_skill_id = skill_id;
+	for (const auto& skill : pe.attack_skills) {
+		if (skill.skill_id == skill_id && skill.cooldown_ms > 0) {
+			pe.skill_next_use_tick[skill_id] = tick + skill.cooldown_ms;
+			break;
+		}
+	}
+	return true;
+}
+
+bool population_shell_practice_magic_defense(map_session_data& shell, t_tick tick)
+{
+	auto& pe = shell.pop;
+	if (tick < pe.reactive_buff_cd || !pe.last_attacked_tick ||
+		DIFF_TICK(tick, pe.last_attacked_tick) > 2500 || pe.last_damage_received <= 0)
+		return false;
+	auto* source = map_id2bl(pe.last_attacker_id);
+	const auto* attacker = source ? battle_get_master(source) : nullptr;
+	if (!attacker || attacker->m != shell.m || battle_check_target(&shell, attacker, BCT_ENEMY) <= 0)
+		return false;
+
+	const bool close = check_distance_bl(&shell, attacker, 2);
+	const uint16 wall = close ? MG_SAFETYWALL : PF_FOGWALL;
+	const sc_type protection = close ? SC_SAFETYWALL : SC_FOGWALL;
+	if (shell.sc.getSCE(protection))
+		return false;
+
+	const uint16 wall_lv = pc_checkskill(&shell, wall);
+	if (wall_lv && !map_getcell(shell.m, shell.x, shell.y, CELL_CHKLANDPROTECTOR) &&
+		!map_getcell(shell.m, shell.x, shell.y, CELL_CHKMAELSTROM) &&
+		unit_skilluse_pos(&shell, shell.x, shell.y, wall, wall_lv)) {
+		pe.reactive_buff_cd = tick + 1800;
+		return true;
+	}
+
+	const uint16 coat_lv = pc_checkskill(&shell, MG_ENERGYCOAT);
+	if (coat_lv && !shell.sc.getSCE(SC_ENERGYCOAT) &&
+		unit_skilluse_id(&shell, shell.id, MG_ENERGYCOAT, coat_lv)) {
+		pe.reactive_buff_cd = tick + 1800;
+		return true;
+	}
+	return false;
+}
+
+} // namespace
+
+int32 population_engine_bg_magic_range(const map_session_data& shell)
+{
+	if ((shell.class_ & MAPID_FIRSTMASK) != MAPID_MAGE || (shell.pop.flags & PSF::AttackOnly))
+		return 0;
+	const uint16 lv = std::max<uint16>(1, pc_checkskill(&shell, MG_FIREBOLT));
+	return std::max(1, skill_get_range2(&shell, MG_FIREBOLT, lv, true));
+}
+
+bool population_engine_bg_cast_magic(map_session_data& shell, block_list* target, t_tick tick)
+{
+	if (shell.ud.skilltimer != INVALID_TIMER)
+		return true;
+	if (!battle_config.population_engine_shell_attackskill || (shell.pop.flags & PSF::AttackOnly) ||
+		shell.sc.getSCE(SC_BERSERK))
+		return false;
+	// The native action timer includes the actual cast and after-cast delay.
+	if (DIFF_TICK(tick, shell.ud.canact_tick) < 0)
+		return false;
+	if (population_shell_practice_magic_defense(shell, tick))
+		return true;
+	if (shell.ud.stepaction && shell.ud.stepskill_id != 0)
+		return true;
+	if (!target || !status_check_visibility(&shell, target, true))
+		return false;
+
+	uint16 skill_id = 0, skill_lv = 0;
+	population_shell_pick_attack_skill(&shell, skill_id, skill_lv, target, false, false, true);
+	if (population_shell_cast_match_attack(shell, *target, skill_id, skill_lv, tick))
+		return true;
+
+	// A learned bolt keeps the mage fighting through situational skills, cooldowns and low SP.
+	const int32 reserve = shell.battle_status.max_sp * battle_config.population_engine_shell_skill_min_sp_pct / 100;
+	const int32 available = static_cast<int32>(shell.battle_status.sp) - reserve;
+	for (const uint16 bolt : practice_bolts) {
+		const auto cooldown = shell.pop.skill_next_use_tick.find(bolt);
+		if (cooldown != shell.pop.skill_next_use_tick.end() && tick < cooldown->second)
+			continue;
+		if (std::any_of(shell.pop.attack_skills.begin(), shell.pop.attack_skills.end(),
+			[bolt](const auto& skill) { return skill.skill_id == bolt && skill.rate == 0; }))
+			continue;
+		uint16 level = std::min<uint16>(5, pc_checkskill(&shell, bolt));
+		while (level && skill_get_sp(bolt, level) > available)
+			--level;
+		if (level && (bolt != skill_id || level != skill_lv) &&
+			population_shell_cast_match_attack(shell, *target, bolt, level, tick))
+			return true;
+	}
+	return false;
+}
+
+bool population_engine_bg_support_skill(map_session_data& shell, t_tick tick)
+{
+	if (shell.ud.skilltimer != INVALID_TIMER || (shell.ud.stepaction && shell.ud.stepskill_id != 0))
+		return true;
+	return battle_config.population_engine_shell_attackskill && !(shell.pop.flags & PSF::AttackOnly) &&
+		!shell.sc.getSCE(SC_BERSERK) && tick >= shell.pop.skill_cd &&
+		population_shell_cast_ally_attack_skill(&shell, tick);
+}
+
+bool population_engine_lms_cast_skill(map_session_data& shell, block_list* target)
+{
+	if (shell.ud.skilltimer != INVALID_TIMER || (shell.ud.stepaction && shell.ud.stepskill_id != 0))
+		return true;
+	if (!battle_config.population_engine_shell_attackskill || (shell.pop.flags & PSF::AttackOnly) ||
+		shell.sc.getSCE(SC_BERSERK))
+		return false;
+
+	const t_tick now = gettick();
+	auto& pe = shell.pop;
+	if (now >= pe.reactive_buff_cd && population_shell_cast_expired_self_buffs(&shell, now)) {
+		pe.reactive_buff_cd = now + std::max(1, battle_config.population_engine_shell_skill_interval_ms);
+		return true;
+	}
+	if (!target || now < pe.skill_cd)
+		return false;
+
+	uint16 skill_id = 0, skill_lv = 0;
+	if (!population_shell_pick_sphere_chain_skill(&shell, skill_id, skill_lv))
+		population_shell_pick_attack_skill(&shell, skill_id, skill_lv, target);
+	return population_shell_cast_match_attack(shell, *target, skill_id, skill_lv, now);
 }
 
 int population_engine_combat_per_tick(map_session_data *sd, bool do_skills)
